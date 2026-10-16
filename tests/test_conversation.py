@@ -1,0 +1,171 @@
+import asyncio
+from datetime import UTC, datetime, timedelta
+
+import httpx
+import pytest
+
+from chatty.app import create_app
+from chatty.conversation import Conversation, TurnRejected
+from chatty.providers.fake import FakeProvider
+from chatty.store import Store
+
+T0 = datetime(2026, 10, 15, 18, 0, tzinfo=UTC)
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = T0
+
+    def __call__(self) -> datetime:
+        return self.now
+
+    def advance(self, **kw) -> None:
+        self.now += timedelta(**kw)
+
+
+@pytest.fixture
+def clock():
+    return Clock()
+
+
+@pytest.fixture
+def store(settings):
+    s = Store(settings.db_path)
+    yield s
+    s.close()
+
+
+async def collect(turn):
+    return [e async for e in turn.stream()]
+
+
+async def test_reply_streams_thought_then_bubbles(settings, store, clock):
+    provider = FakeProvider(["<pause>(oh no.)</pause>that's rough<split>you ok?"], chunk_delay=0)
+    conv = Conversation(settings, store, provider, clock=clock)
+    events = await collect(await conv.start_turn("my dog is sick"))
+
+    kinds = [e["type"] for e in events]
+    assert kinds[0] == "accepted" and kinds[-1] == "completed"
+    assert kinds.index("thought_done") < kinds.index("bubble_start")
+    assert kinds.count("bubble_start") == 2
+    assert [e["seq"] for e in events] == list(range(1, len(events) + 1))
+
+    snap = await conv.snapshot()
+    user, reply = snap["messages"]
+    assert reply["content"] == "that's rough<split>you ok?"
+    assert reply["thought"] == "(oh no.)"
+
+
+async def test_thoughts_never_go_back_to_the_model(settings, store, clock):
+    provider = FakeProvider(["<pause>(hm)</pause>yeah", "sure"], chunk_delay=0)
+    conv = Conversation(settings, store, provider, clock=clock)
+    await collect(await conv.start_turn("is it weird to miss my old job"))
+    await collect(await conv.start_turn("anyway"))
+    sent = provider.requests[-1].messages
+    assert [m.role for m in sent] == ["user", "assistant", "user"]
+    assert sent[1].content == "yeah"
+
+
+async def test_stop_keeps_only_what_was_said(settings, store, clock):
+    provider = FakeProvider(
+        ["first bubble here<split>second bubble never arrives"], chunk_delay=0.05
+    )
+    conv = Conversation(settings, store, provider, clock=clock)
+    turn = await conv.start_turn("hello there friend")
+    seen = []
+    async for event in turn.stream():
+        seen.append(event)
+        if event["type"] == "text_delta":
+            assert await conv.stop(turn.id)
+    assert seen[-1]["type"] == "stopped"
+    reply = (await conv.snapshot())["messages"][1]
+    assert reply["interrupted"] is True
+    assert "second" not in reply["content"]
+
+
+async def test_new_message_interrupts_the_current_reply(settings, store, clock):
+    provider = FakeProvider(["a long long long reply", "short"], chunk_delay=0.05)
+    conv = Conversation(settings, store, provider, clock=clock)
+    first = await conv.start_turn("tell me a story")
+    first_events = asyncio.create_task(collect(first))
+    await asyncio.sleep(0.08)
+    second = await conv.start_turn("wait actually nevermind")
+    assert (await first_events)[-1]["type"] == "stopped"
+    assert (await collect(second))[-1]["type"] == "completed"
+
+
+async def test_stale_stop_does_not_cancel_newer_turn(settings, store, clock):
+    provider = FakeProvider(["one", "two"], chunk_delay=0)
+    conv = Conversation(settings, store, provider, clock=clock)
+    first = await conv.start_turn("hi")
+    await collect(first)
+    second = await conv.start_turn("hello again")
+    assert await conv.stop(first.id) is False
+    assert (await collect(second))[-1]["type"] == "completed"
+
+
+async def test_quiet_gap_ends_conversation_and_light_chat_fades(settings, store, clock):
+    provider = FakeProvider(["hey!", "oh nice", "welcome back"], chunk_delay=0)
+    conv = Conversation(settings, store, provider, clock=clock)
+    await collect(await conv.start_turn("hi"))
+    await collect(await conv.start_turn("made pasta today"))
+
+    clock.advance(minutes=45)
+    await conv.sweep()
+    assert (await conv.snapshot())["session_id"] is None
+
+    # Within the light-chat window, the next conversation knows how the last one ended.
+    clock.advance(hours=1)
+    await collect(await conv.start_turn("back"))
+    volatile = provider.requests[-1].volatile_system
+    assert "How your last conversation ended" in volatile
+    assert "made pasta today" in volatile
+    assert "You last talked about 1 hour ago" in volatile
+
+    # A light chat is forgotten verbatim after ~3 hours.
+    clock.advance(minutes=45)
+    await conv.sweep()
+    clock.advance(hours=4)
+    await conv.sweep()
+    assert await store.latest_ended_session() is None
+    assert (await conv.snapshot())["messages"] == []
+
+
+async def test_conversation_survives_restart(settings, clock):
+    first = Store(settings.db_path)
+    conv = Conversation(settings, first, FakeProvider(["hey"], chunk_delay=0), clock=clock)
+    await collect(await conv.start_turn("remember me?"))
+    first.close()
+
+    second = Store(settings.db_path)
+    conv2 = Conversation(settings, second, FakeProvider(chunk_delay=0), clock=clock)
+    assert [m["content"] for m in (await conv2.snapshot())["messages"]] == ["remember me?", "hey"]
+    second.close()
+
+
+async def test_rejects_empty_and_oversized_messages(settings, store, clock):
+    conv = Conversation(settings, store, FakeProvider(chunk_delay=0), clock=clock)
+    with pytest.raises(TurnRejected) as empty:
+        await conv.start_turn("   ")
+    assert empty.value.status == 422
+    with pytest.raises(TurnRejected) as big:
+        await conv.start_turn("x" * (settings.max_message_chars + 1))
+    assert big.value.status == 413
+
+
+async def test_http_stream_and_settings(settings):
+    app = create_app(settings, provider=FakeProvider(["<react>👋</react>"], chunk_delay=0))
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            r = await client.patch("/api/settings", json={"persona_id": "jules"})
+            assert r.json()["persona_id"] == "jules"
+            r = await client.patch("/api/settings", json={"thoughts_display": "loud"})
+            assert r.status_code == 422
+
+            r = await client.post("/api/turns", json={"message": "ok gn"})
+            assert r.headers["content-type"].startswith("text/event-stream")
+            assert "event: reaction" in r.text and "event: completed" in r.text
+
+            state = (await client.get("/api/state")).json()
+            assert state["messages"][1]["content"] == "<react>👋</react>"

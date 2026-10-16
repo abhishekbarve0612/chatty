@@ -1,0 +1,50 @@
+"""Deterministic offline speaker for tests and UI work without credentials."""
+
+import asyncio
+from collections.abc import AsyncIterator
+
+from chatty.providers.base import ProviderEvent, SpeakerRequest, Usage
+
+
+class FakeProvider:
+    name = "fake"
+
+    def __init__(self, replies: list[str] | None = None, *, chunk_delay: float = 0.02) -> None:
+        self._replies = list(replies or [])
+        self._chunk_delay = chunk_delay
+        self.requests: list[SpeakerRequest] = []
+        # Tests can hold generation open by clearing this event.
+        self.release = asyncio.Event()
+        self.release.set()
+
+    async def stream(self, request: SpeakerRequest) -> AsyncIterator[ProviderEvent]:
+        self.requests.append(request)
+        reply = self._replies.pop(0) if self._replies else self._improvise(request)
+        await self.release.wait()
+        for i in range(0, len(reply), 6):
+            if self._chunk_delay:
+                await asyncio.sleep(self._chunk_delay)
+            yield ProviderEvent("text", reply[i : i + 6])
+        yield ProviderEvent("done", usage=Usage(input_tokens=None, output_tokens=None))
+
+    async def aclose(self) -> None:
+        return None
+
+    @staticmethod
+    def _improvise(request: SpeakerRequest) -> str:
+        last = request.messages[-1].content.strip() if request.messages else ""
+        hints = request.volatile_system
+        if "real distress" in hints:
+            return (
+                "<pause>(this matters. slow down.)</pause>I'm really glad you told me."
+                "<split>are you safe right now?"
+            )
+        if "delicate" in hints:
+            return "<pause>(hm. careful here.)</pause>oh. that's a lot<split>want to talk about it?"
+        if "closer" in hints:
+            return "<react>👋</react>"
+        if "Short message" in hints:
+            return "ha, fair"
+        words = [w for w in last.split() if len(w) > 3]
+        topic = words[-1].strip("?.!,") if words else "that"
+        return f"wait, tell me more about {topic}<split>(fake mode, no model connected)"

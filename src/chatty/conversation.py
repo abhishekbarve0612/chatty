@@ -1,0 +1,312 @@
+"""Turn handling: one active reply at a time, streamed as ordered events."""
+
+import asyncio
+import contextlib
+import logging
+import uuid
+from collections.abc import AsyncIterator, Callable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from chatty.config import Settings
+from chatty.markup import MarkupParser, Piece, render
+from chatty.personas import DEFAULT_PERSONA_ID, PERSONAS, Persona
+from chatty.prompt import VolatileContext, history, load_board, previous_tail, stable_system
+from chatty.prompt import volatile_system as build_volatile
+from chatty.providers.base import Provider, ProviderError, SpeakerRequest
+from chatty.retention import retention_for
+from chatty.rhythm import analyse_turn
+from chatty.store import MessageRow, SessionRow, Store
+
+log = logging.getLogger(__name__)
+
+THOUGHT_MODES = ("tap", "hidden")
+_LAST_SEEN = "last_seen_at"
+
+
+class TurnRejected(Exception):
+    def __init__(self, code: str, message: str, status: int) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.status = status
+
+
+@dataclass
+class Turn:
+    id: str
+    events: asyncio.Queue[dict[str, Any] | None] = field(default_factory=asyncio.Queue)
+    task: asyncio.Task[None] | None = None
+    seq: int = 0
+    finished: bool = False
+
+    def put(self, kind: str, **data: Any) -> None:
+        self.seq += 1
+        self.events.put_nowait({"type": kind, "turn_id": self.id, "seq": self.seq, **data})
+
+    async def stream(self) -> AsyncIterator[dict[str, Any]]:
+        while (event := await self.events.get()) is not None:
+            yield event
+
+
+class Conversation:
+    def __init__(
+        self,
+        settings: Settings,
+        store: Store,
+        provider: Provider,
+        *,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> None:
+        self._settings = settings
+        self._store = store
+        self._provider = provider
+        self._clock = clock
+        self._tz = ZoneInfo(settings.timezone)
+        self._admission = asyncio.Lock()
+        self._active: Turn | None = None
+
+    # settings
+
+    async def persona(self) -> Persona:
+        persona_id = await self._store.get_setting("persona_id") or DEFAULT_PERSONA_ID
+        return PERSONAS.get(persona_id, PERSONAS[DEFAULT_PERSONA_ID])
+
+    async def thoughts_mode(self) -> str:
+        return await self._store.get_setting("thoughts_display") or "tap"
+
+    async def update_settings(
+        self, *, persona_id: str | None = None, thoughts_display: str | None = None
+    ) -> None:
+        if persona_id is not None:
+            if persona_id not in PERSONAS:
+                raise TurnRejected("unknown_persona", "No character with that id.", 422)
+            await self._store.set_setting("persona_id", persona_id)
+        if thoughts_display is not None:
+            if thoughts_display not in THOUGHT_MODES:
+                raise TurnRejected("bad_setting", "thoughts_display must be tap or hidden.", 422)
+            await self._store.set_setting("thoughts_display", thoughts_display)
+
+    # sessions
+
+    async def _current_session(self, now: datetime) -> SessionRow | None:
+        """The ongoing conversation, closing it first if it has gone quiet too long."""
+        session = await self._store.active_session()
+        if session is None:
+            return None
+        gap = now - session.last_active_at
+        if gap.total_seconds() >= self._settings.session_gap_minutes * 60:
+            await self._end(session)
+            return None
+        return session
+
+    async def _end(self, session: SessionRow) -> None:
+        stats = await self._store.session_stats(session.id)
+        retention = retention_for(stats, max_hours=self._settings.max_retention_hours)
+        await self._store.end_session(session.id, retention)
+        log.info("conversation ended: tier=%s depth=%.2f", retention.tier, retention.depth)
+
+    async def end_conversation(self) -> None:
+        async with self._admission:
+            await self._cancel_active()
+            session = await self._store.active_session()
+            if session is not None:
+                await self._end(session)
+
+    async def sweep(self) -> None:
+        """Close quiet conversations and forget transcripts past their retention window."""
+        now = self._clock()
+        async with self._admission:
+            cutoff = now.timestamp() - self._settings.session_gap_minutes * 60
+            for session in await self._store.idle_sessions(datetime.fromtimestamp(cutoff, UTC)):
+                if self._active is None or self._active.finished:
+                    await self._end(session)
+            purged = await self._store.purge_expired(now)
+            if purged:
+                log.info("forgot %d expired transcript(s)", purged)
+
+    async def snapshot(self) -> dict[str, Any]:
+        now = self._clock()
+        session = await self._current_session(now)
+        rows = await self._store.messages(session.id) if session else []
+        persona = await self.persona()
+        return {
+            "session_id": session.id if session else None,
+            "messages": [_public_message(r) for r in rows],
+            "persona_id": persona.id,
+            "thoughts_display": await self.thoughts_mode(),
+            "personas": [
+                {"id": p.id, "name": p.name, "tagline": p.tagline} for p in PERSONAS.values()
+            ],
+        }
+
+    # turns
+
+    async def start_turn(self, message: str) -> Turn:
+        text = message.strip()
+        if not text:
+            raise TurnRejected("empty_message", "Say something first.", 422)
+        if len(text) > self._settings.max_message_chars:
+            raise TurnRejected(
+                "message_too_long",
+                f"Messages can be up to {self._settings.max_message_chars} characters.",
+                413,
+            )
+
+        async with self._admission:
+            # A new message interrupts whatever the character was still saying.
+            await self._cancel_active()
+            now = self._clock()
+            persona = await self.persona()
+            session = await self._current_session(now)
+            previous = None if session else await self._store.latest_ended_session()
+            if session is None:
+                session = await self._store.open_session(uuid.uuid4().hex, persona.id, now)
+
+            rows = await self._store.messages(session.id)
+            replies = [r for r in rows if r.role == "assistant"]
+            signals = analyse_turn(
+                text,
+                [r.content for r in replies[-6:]],
+                [bool(r.thought) for r in replies[-10:]],
+                persona,
+            )
+            last_seen = await self._store.get_setting(_LAST_SEEN)
+            await self._store.add_message(session.id, "user", text, now, delicate=signals.delicate)
+            await self._store.touch_session(session.id, now)
+            await self._store.set_setting(_LAST_SEEN, now.isoformat())
+
+            tail: list[MessageRow] = []
+            if previous is not None:
+                tail = previous_tail(await self._store.messages(previous.id))
+            context = VolatileContext(
+                now_local=now.astimezone(self._tz),
+                since_last_chat=(now - datetime.fromisoformat(last_seen)) if last_seen else None,
+                mid_conversation=bool(rows),
+                board=load_board(self._settings.board_path),
+                previous_tail=tail,
+                previous_ended=previous.ended_at if previous else None,
+                hints=signals.hints,
+            )
+            request = SpeakerRequest(
+                stable_system=stable_system(persona),
+                volatile_system=build_volatile(context),
+                messages=history(
+                    await self._store.messages(session.id), self._settings.recent_context_chars
+                ),
+                max_tokens=self._settings.max_output_tokens,
+                effort=self._settings.careful_effort if signals.crisis else self._settings.effort,
+            )
+            reply_id = await self._store.add_message(session.id, "assistant", "", now)
+
+            turn = Turn(id=uuid.uuid4().hex)
+            turn.put("accepted", session_id=session.id)
+            turn.task = asyncio.create_task(self._generate(turn, request, session.id, reply_id))
+            self._active = turn
+            return turn
+
+    async def stop(self, turn_id: str) -> bool:
+        async with self._admission:
+            if self._active is None or self._active.id != turn_id:
+                return False
+            await self._cancel_active()
+            return True
+
+    async def shutdown(self) -> None:
+        async with self._admission:
+            await self._cancel_active()
+
+    async def _cancel_active(self) -> None:
+        turn = self._active
+        self._active = None
+        if turn is None or turn.task is None or turn.task.done():
+            return
+        turn.task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await turn.task
+
+    async def _generate(
+        self, turn: Turn, request: SpeakerRequest, session_id: str, reply_id: int
+    ) -> None:
+        parser = MarkupParser()
+        pieces: list[Piece] = []
+
+        def emit(new: list[Piece]) -> None:
+            for piece in new:
+                pieces.append(piece)
+                if piece.kind == "thought":
+                    turn.put("thought_delta", text=piece.text)
+                elif piece.kind == "thought_done":
+                    turn.put("thought_done")
+                elif piece.kind == "bubble":
+                    turn.put("bubble_start")
+                elif piece.kind == "text":
+                    turn.put("text_delta", text=piece.text)
+                elif piece.kind == "reaction":
+                    turn.put("reaction", emoji=piece.text)
+
+        async def save(*, interrupted: bool, discard: bool = False) -> None:
+            content = "" if discard else render(pieces, include_thoughts=False)
+            thought = "".join(p.text for p in pieces if p.kind == "thought").strip() or None
+            await self._store.finish_message(
+                reply_id, content, None if discard else thought, interrupted
+            )
+            await self._store.touch_session(session_id, self._clock())
+
+        try:
+            async for event in self._provider.stream(request):
+                if event.kind == "text":
+                    emit(parser.feed(event.text))
+                elif event.kind == "declined":
+                    await save(interrupted=True, discard=True)
+                    turn.put(
+                        "error",
+                        code="declined",
+                        message="That reply couldn't be completed.",
+                        retryable=False,
+                        discard=True,
+                    )
+                    return
+                elif event.kind == "done":
+                    emit(parser.close())
+                    await save(interrupted=False)
+                    turn.put(
+                        "completed",
+                        usage={
+                            "input_tokens": event.usage.input_tokens,
+                            "output_tokens": event.usage.output_tokens,
+                            "cache_read_tokens": event.usage.cache_read_tokens,
+                        },
+                    )
+                    return
+            raise ProviderError("stream_ended", "The reply ended unexpectedly.", retryable=True)
+        except asyncio.CancelledError:
+            emit(parser.close())
+            await asyncio.shield(save(interrupted=True))
+            turn.put("stopped")
+            raise
+        except ProviderError as exc:
+            emit(parser.close())
+            await save(interrupted=True)
+            turn.put("error", code=exc.code, message=exc.message, retryable=exc.retryable)
+        except Exception:
+            log.exception("reply generation failed")
+            emit(parser.close())
+            await save(interrupted=True)
+            turn.put("error", code="internal", message="Something went wrong.", retryable=True)
+        finally:
+            turn.finished = True
+            turn.events.put_nowait(None)
+
+
+def _public_message(row: MessageRow) -> dict[str, Any]:
+    return {
+        "id": row.id,
+        "role": row.role,
+        "content": row.content,
+        "thought": row.thought,
+        "interrupted": row.interrupted,
+        "created_at": row.created_at.isoformat(),
+    }

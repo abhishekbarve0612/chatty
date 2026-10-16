@@ -1,0 +1,128 @@
+"""Cheap per-turn heuristics (the "notice" loop). No model calls.
+
+They produce soft hints for the speaker; the model still decides what to say.
+"""
+
+import re
+from dataclasses import dataclass, field
+
+from chatty.personas import Persona
+
+_WORD = re.compile(r"[\w']+")
+
+# Moments where a person might hesitate before answering: emotional, awkward,
+# tender, or puzzling. These only *invite* a pause; they never force one.
+_DELICATE = re.compile(
+    r"\b(died|passed away|funeral|grief|breakup|broke up|divorce|cancer|diagnos\w*|"
+    r"fired|laid off|depress\w*|anxious|anxiety|panic|lonely|alone|crying|cried|"
+    r"heartbroken|miss (him|her|them)|proud of|i love you|love you|propos\w*|pregnant|"
+    r"confess\w*|embarrass\w*|awkward|weird question|dilemma|should i|ashamed|guilty|"
+    r"jealous|scared|afraid|hurt|nobody|no one cares)\b",
+    re.IGNORECASE,
+)
+
+# Signals that need the careful path and plain, caring language.
+_CRISIS = re.compile(
+    r"\b(suicid\w*|kill myself|end it all|self[- ]harm|hurt myself|want to die|"
+    r"don'?t want to (live|be here)|no reason to live)\b",
+    re.IGNORECASE,
+)
+
+# Messages made only of these words read as a sign-off or a simple acknowledgement.
+_CLOSER_WORDS = {
+    "ok",
+    "okay",
+    "k",
+    "kk",
+    "lol",
+    "lmao",
+    "haha",
+    "hahaha",
+    "gn",
+    "good",
+    "night",
+    "goodnight",
+    "bye",
+    "ttyl",
+    "cya",
+    "see",
+    "ya",
+    "you",
+    "thanks",
+    "thank",
+    "ty",
+    "nice",
+    "cool",
+    "same",
+    "true",
+    "fair",
+    "mhm",
+    "yep",
+    "yeah",
+    "nah",
+    "sure",
+    "alright",
+}
+
+
+@dataclass(frozen=True)
+class TurnSignals:
+    delicate: bool
+    crisis: bool
+    hints: tuple[str, ...] = field(default_factory=tuple)
+
+
+def word_count(text: str) -> int:
+    return len(_WORD.findall(text))
+
+
+def _ends_with_question(reply: str) -> bool:
+    return reply.rstrip().rstrip("🙂😅😂🤔").rstrip().endswith("?")
+
+
+def analyse_turn(
+    message: str,
+    recent_replies: list[str],
+    recent_pause_flags: list[bool],
+    persona: Persona,
+) -> TurnSignals:
+    """Build soft hints for the next reply.
+
+    recent_replies and recent_pause_flags are the character's latest replies, oldest
+    first, with thoughts removed and a flag for whether each one paused.
+    """
+    hints: list[str] = []
+    crisis = bool(_CRISIS.search(message))
+    delicate = crisis or bool(_DELICATE.search(message))
+    words = [w.lower() for w in _WORD.findall(message)]
+
+    if crisis:
+        hints.append(
+            "They may be in real distress. Drop jokes and the bit. Be warm and plain, take "
+            "it seriously, ask gently if they're safe, and encourage reaching out to someone "
+            "they trust or a local crisis line. Stay with them; don't lecture."
+        )
+    elif delicate:
+        hints.append(
+            "This could be a delicate, awkward, emotional or puzzling moment. If you'd "
+            "naturally hesitate before answering, a short <pause> thought fits here."
+        )
+
+    if words and len(words) <= 4 and all(w in _CLOSER_WORDS for w in words):
+        hints.append("That reads like a closer. A reaction or a few words is plenty.")
+    elif word_count(message) <= 5 and not delicate:
+        hints.append("Short message. Keep the reply short too, one bubble is fine.")
+
+    streak = 0
+    for reply in reversed(recent_replies):
+        if not _ends_with_question(reply):
+            break
+        streak += 1
+    if streak >= 2:
+        hints.append("You've ended with a question twice in a row. React or share instead.")
+
+    window = recent_pause_flags[-10:]
+    if not delicate and sum(window) >= persona.max_pauses_per_10_turns:
+        hints.append("You've paused a lot lately. Answer without a <pause> this time.")
+
+    return TurnSignals(delicate=delicate, crisis=crisis, hints=tuple(hints))

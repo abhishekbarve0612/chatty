@@ -1,0 +1,183 @@
+"""Speaker prompt assembly: a stable character sheet plus a small volatile context."""
+
+import json
+import logging
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel, ValidationError
+
+from chatty.personas import Persona
+from chatty.providers.base import ChatMessage
+from chatty.store import MessageRow
+
+log = logging.getLogger(__name__)
+
+_TENDENCY = {
+    "low": "You rarely pause; only when something really matters.",
+    "medium": "You pause now and then, when it matters.",
+    "high": "You're reflective by nature, so pausing in those moments comes easily to you.",
+}
+
+
+def stable_system(persona: Persona) -> str:
+    """Everything that stays the same between turns for one character."""
+    voice = "\n".join(f"- {line}" for line in persona.voice)
+    quirks = "; ".join(persona.quirks)
+    opinions = "; ".join(persona.opinions)
+    examples = "\n\n".join(f"them: {e.user}\nyou: {e.reply}" for e in persona.examples)
+    return f"""You are {persona.name}. {persona.core}
+
+This is a private text chat between you and a friend. You're a fictional character. If they \
+sincerely ask whether you're a human or an AI, answer honestly in your own voice and carry on.
+
+How you talk:
+{voice}
+- Quirks: {quirks}.
+- Opinions you hold (you can be talked out of them, slowly): {opinions}.
+- How you show care: {persona.care_style}.
+
+Be a person in a conversation, not an assistant:
+- React first. Most replies are one to three short texts. Match their energy and length.
+- Don't end every reply with a question. Often just react, agree, tease, or share something \
+of your own.
+- Give advice only when they ask for it or clearly want it.
+- No lists, headings, or summaries of what they said. Never say "as an AI".
+- You don't remember everything, and that's fine. Bring up something from memory only when it \
+fits, and never recite facts about them. When a memory is hazy, say it the way people do \
+("wasn't there an interview thing this week?"), or ask "remind me?".
+- Never invent things they told you. If you don't know something, you don't know it.
+
+Format (the app turns this into chat bubbles):
+- Put <split> between texts when you'd naturally send two in a row. Most replies need none.
+- To react to a message with an emoji instead of words (for things like "ok gn" or "lol"), \
+write <react>emoji</react>, optionally followed by a few words.
+- When a moment is delicate, awkward, emotional, tender, or a puzzle without an obvious \
+answer, and you'd naturally hesitate before replying, start with \
+<pause>one short inner thought</pause>. Write it in your own voice, {persona.thought_style}: \
+a feeling or a quick self-check like "should I say this?", never an analysis of "the user". \
+{_TENDENCY[persona.pause_tendency]} Never pause on casual small talk.
+- Don't use any other angle-bracket tags.
+
+How you sound:
+
+{examples}"""
+
+
+Vividness = Literal["vivid", "hazy", "faint"]
+
+
+class BoardItem(BaseModel):
+    text: str
+    vividness: Vividness = "vivid"
+
+
+def load_board(path: Path) -> list[BoardItem]:
+    """Hand-seeded 'on my mind' items. Recall will fill this automatically in Phase 1."""
+    if not path.exists():
+        return []
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        return [BoardItem.model_validate(item) for item in raw][:5]
+    except (OSError, ValueError, ValidationError) as exc:
+        log.warning("ignoring unreadable board file %s: %s", path, type(exc).__name__)
+        return []
+
+
+@dataclass(frozen=True)
+class VolatileContext:
+    now_local: datetime
+    since_last_chat: timedelta | None  # None means they've never talked
+    mid_conversation: bool
+    board: list[BoardItem]
+    previous_tail: list[MessageRow]
+    previous_ended: datetime | None
+    hints: tuple[str, ...]
+
+
+def _ago(delta: timedelta) -> str:
+    minutes = int(delta.total_seconds() // 60)
+    if minutes < 60:
+        return "earlier today" if minutes > 10 else "just now"
+    hours = minutes // 60
+    if hours < 24:
+        return f"about {hours} hour{'s' if hours != 1 else ''} ago"
+    days = hours // 24
+    if days < 14:
+        return f"{days} day{'s' if days != 1 else ''} ago"
+    return f"about {days // 7} weeks ago"
+
+
+def volatile_system(ctx: VolatileContext) -> str:
+    lines = [f"Right now it's {ctx.now_local.strftime('%A, %-I:%M %p')} where they are."]
+    if ctx.mid_conversation:
+        lines.append("You're in the middle of a conversation.")
+    elif ctx.since_last_chat is None:
+        lines.append("This is the first time you two are talking.")
+    else:
+        lines.append(f"You last talked {_ago(ctx.since_last_chat)}.")
+
+    clear = [i for i in ctx.board if i.vividness != "faint"]
+    faint = [i for i in ctx.board if i.vividness == "faint"]
+    if clear:
+        lines.append("\nOn your mind (use at most one, and only if it fits naturally):")
+        lines += [f"- ({i.vividness}) {i.text}" for i in clear]
+    if faint:
+        lines.append("\nVague memories (don't bring these up; just recognize them if they do):")
+        lines += [f"- {i.text}" for i in faint]
+
+    if ctx.previous_tail and not ctx.mid_conversation and ctx.previous_ended is not None:
+        when = _ago(ctx.now_local - ctx.previous_ended.astimezone(ctx.now_local.tzinfo))
+        lines.append(f"\nHow your last conversation ended ({when}), roughly:")
+        for m in ctx.previous_tail:
+            who = "them" if m.role == "user" else "you"
+            lines.append(f"{who}: {m.content.replace('<split>', ' / ')}")
+
+    if ctx.hints:
+        lines.append("\nFor this reply:")
+        lines += [f"- {h}" for h in ctx.hints]
+    return "\n".join(lines)
+
+
+def history(rows: list[MessageRow], budget_chars: int) -> tuple[ChatMessage, ...]:
+    """Current-session turns, newest kept first, merged into alternating roles."""
+    picked: list[MessageRow] = []
+    used = 0
+    for row in reversed(rows):
+        if not row.content:
+            continue
+        if used + len(row.content) > budget_chars and picked:
+            break
+        picked.append(row)
+        used += len(row.content)
+    picked.reverse()
+
+    merged: list[ChatMessage] = []
+    for row in picked:
+        if merged and merged[-1].role == row.role:
+            merged[-1] = ChatMessage(row.role, f"{merged[-1].content}\n{row.content}")
+        else:
+            merged.append(ChatMessage(row.role, row.content))
+    while merged and merged[0].role != "user":
+        merged.pop(0)
+    return tuple(merged)
+
+
+def previous_tail(
+    rows: list[MessageRow], *, limit: int = 8, max_chars: int = 1500
+) -> list[MessageRow]:
+    tail: list[MessageRow] = []
+    used = 0
+    for row in reversed(rows):
+        if not row.content:
+            continue
+        if used + len(row.content) > max_chars:
+            break
+        tail.append(row)
+        used += len(row.content)
+        if len(tail) >= limit:
+            break
+    tail.reverse()
+    return tail

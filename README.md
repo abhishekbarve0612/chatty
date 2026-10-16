@@ -1,0 +1,79 @@
+# Chatty
+
+A conversational companion that feels like texting a friend rather than querying an assistant. It replies instantly, has its own personality, sometimes visibly hesitates before saying something delicate, and remembers the way people do: today's chat in detail, older ones only roughly.
+
+This is the **Phase 0 "vibe" prototype**: the conversation itself, with no long-term memory yet. See [the review and proposals](docs/superpowers/specs/2026-10-16-chatty-review-and-proposals.md) for the overall design and [the Phase 0 plan](docs/superpowers/plans/2026-10-16-chatty-phase0.md) for what is built here.
+
+## What works now
+
+- **Streamed replies** that can arrive as several short chat bubbles, with typing pauses between them.
+- **Emoji reactions.** "ok gn" can get a 🌙 on your message instead of a reply.
+- **Visible hesitation.** In delicate, awkward, emotional, or puzzling moments, the character may pause with a short in-character thought. In the header you can choose 💭 *Tap to see* (a small icon you can expand) or *Hidden*. How often it pauses depends on the personality.
+- **Three characters:**
+  - Mira: warm, easygoing.
+  - Jules: dry wit.
+  - Sam: thoughtful, candid, pauses most.
+- **Interruptions.** Sending a new message cuts off the current reply, and *Stop* keeps only what was already shown.
+- **Conversations that fade by depth.** A conversation ends after 30 quiet minutes. How long its transcript is kept afterwards depends on how deep it was: about 3 hours for a quick hello, 24 hours for a longer chat, up to 72 hours for a long heartfelt talk. Within that window, the next conversation knows roughly how the last one ended.
+- **Survives refresh and restart.** The current conversation is stored locally in SQLite.
+- **Time awareness.** The character knows the time of day for you and how long it has been since you last talked.
+- **"On my mind" notes.** You can seed these by hand to try memory callbacks before automatic memory exists (see below).
+
+## Run it
+
+Requirements: Python 3.12+ with [uv](https://docs.astral.sh/uv/), and Node 20+.
+
+```bash
+uv sync
+npm --prefix web install
+npm --prefix web run build          # the backend serves web/dist
+cp .env.example .env                # then edit if you like
+uv run python -m chatty             # http://127.0.0.1:8000
+```
+
+Without changes it runs in **offline mode**, with canned replies and no model, which is useful for UI work. To talk to Claude:
+
+```bash
+export ANTHROPIC_API_KEY=...        # or: ant auth login
+CHATTY_PROVIDER=anthropic uv run python -m chatty
+```
+
+`CHATTY_MODEL` picks the speaker model. The default is `claude-opus-5-5` at low effort. `claude-haiku-5-5` is much cheaper and faster, and is worth comparing for chat. Server-side refusal fallback is on for models that support it (`CHATTY_FALLBACKS=false` turns it off).
+
+For frontend development with hot reload, run the backend as above and `npm --prefix web run dev` (it proxies `/api` to port 8000).
+
+### Seeding "on my mind" notes
+
+Copy `examples/on_my_mind.json` to `data/on_my_mind.json` and edit it. Each note has a vividness level, which controls how the character uses it:
+
+- **vivid** notes can come up specifically.
+- **hazy** notes come up loosely ("wasn't there an interview thing?").
+- **faint** notes are never raised by the character, only recognized if you mention them.
+
+Phase 1 replaces this file with automatic recall.
+
+## Privacy
+
+Transcripts live only in `data/chatty.sqlite3` on your machine and are deleted when their retention window ends. Logs and diagnostics never contain message text. With the `anthropic` provider, each turn's prompt (character sheet, recent conversation, notes) is sent to Anthropic's API; the provider's own retention policy applies there.
+
+## Develop
+
+```bash
+uv run pytest -q
+uv run ruff check src tests
+npm --prefix web test -- --run
+npm --prefix web run typecheck
+```
+
+## Layout
+
+| Path | What it is |
+| --- | --- |
+| `src/chatty/conversation.py` | Turn handling: one active reply, interruption, streaming events, session gaps |
+| `src/chatty/prompt.py` | Stable (cached) character sheet plus volatile per-turn context |
+| `src/chatty/markup.py` | Streaming parser for `<pause>`, `<split>`, and `<react>` |
+| `src/chatty/rhythm.py` | Cheap per-turn hints: delicate moments, question streaks, closers, pause budget |
+| `src/chatty/retention.py` | Depth-based transcript retention |
+| `src/chatty/personas.py` | The three built-in characters |
+| `src/chatty/providers/` | Claude speaker (Anthropic SDK) and the offline fake |
+| `web/src/` | React client: SSE parsing, reply pacing, chat UI |
