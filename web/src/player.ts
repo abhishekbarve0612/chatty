@@ -16,6 +16,7 @@ export class ReplyPlayer {
   constructor(
     private readonly apply: (event: TurnEvent) => void,
     private readonly setTyping: (typing: boolean) => void,
+    private readonly options: { skipAsideBeat?: boolean; reducedMotion?: boolean } = {},
   ) {}
 
   push(event: TurnEvent): void {
@@ -56,12 +57,12 @@ export class ReplyPlayer {
         lastLength += event.text.length;
       }
       this.apply(event);
-      if (event.type === "thought_done") await this.sleep(THOUGHT_BEAT_MS);
+      if (event.type === "thought_done" && !this.options.skipAsideBeat) await this.sleep(THOUGHT_BEAT_MS);
     }
   }
 
   private sleep(ms: number): Promise<void> {
-    if (this.flushed) return Promise.resolve();
+    if (this.flushed || this.options.reducedMotion) return Promise.resolve();
     return new Promise((resolve) => {
       const timer = setTimeout(done, ms);
       const self = this;

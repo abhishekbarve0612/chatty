@@ -67,21 +67,23 @@ async function json<T>(response: Response): Promise<T> {
   return response.json() as Promise<T>;
 }
 
-export const getHealth = () => fetch("/api/health").then((r) => json<Health>(r));
-export const getState = () => fetch("/api/state").then((r) => json<AppState>(r));
+const requestSignal = () => AbortSignal.timeout(15_000);
+export const getHealth = () => fetch("/api/health", { signal: requestSignal() }).then((r) => json<Health>(r));
+export const getState = () => fetch("/api/state", { signal: requestSignal() }).then((r) => json<AppState>(r));
 
 export const updateSettings = (patch: { persona_id?: string; thoughts_display?: ThoughtsDisplay }) =>
   fetch("/api/settings", {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(patch),
+    signal: requestSignal(),
   }).then((r) => json<AppState>(r));
 
 export const endConversation = () =>
-  fetch("/api/conversation/end", { method: "POST" }).then((r) => json<AppState>(r));
+  fetch("/api/conversation/end", { method: "POST", signal: requestSignal() }).then((r) => json<AppState>(r));
 
 export const stopTurn = (turnId: string) =>
-  fetch(`/api/turns/${turnId}/stop`, { method: "POST" }).then((r) => json<{ stopped: boolean }>(r));
+  fetch(`/api/turns/${turnId}/stop`, { method: "POST", signal: requestSignal() }).then((r) => json<{ stopped: boolean }>(r));
 
 /** Parses server-sent events from arbitrary text chunks. */
 export class SseParser {
