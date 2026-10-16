@@ -31,11 +31,13 @@ class AnthropicProvider:
         model: str,
         *,
         fallbacks: bool = True,
+        api_key: str | None = None,
         client: anthropic.AsyncAnthropic | None = None,
     ) -> None:
-        # Credentials resolve from the environment (ANTHROPIC_API_KEY, or an `ant` profile).
+        # Without an explicit key the SDK resolves credentials itself (ANTHROPIC_API_KEY in
+        # the process environment, or an `ant auth login` profile).
         self._client = client or anthropic.AsyncAnthropic(
-            timeout=anthropic.Timeout(60.0, connect=5.0), max_retries=1
+            api_key=api_key, timeout=anthropic.Timeout(60.0, connect=5.0), max_retries=1
         )
         self.model = model
         self._fallbacks = fallbacks and model in _FALLBACK_MODELS
@@ -68,6 +70,15 @@ class AnthropicProvider:
                     if event.type == "content_block_delta" and event.delta.type == "text_delta":
                         yield ProviderEvent("text", event.delta.text)
                 final = await stream.get_final_message()
+        except TypeError as exc:
+            # The SDK raises TypeError before sending when no credentials resolve at all.
+            if "authentication" not in str(exc):
+                raise
+            raise ProviderError(
+                "provider_auth",
+                "No Anthropic API key found. Set ANTHROPIC_API_KEY in .env or the environment.",
+                retryable=False,
+            ) from exc
         except anthropic.AuthenticationError as exc:
             raise ProviderError(
                 "provider_auth", "The model provider rejected the credentials.", retryable=False
