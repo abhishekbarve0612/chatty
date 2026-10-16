@@ -7,8 +7,10 @@ import { BrandMark, Icon } from "./ui/Icon";
 import { Button } from "./ui/Button";
 import { Dialog } from "./ui/Dialog";
 import { InlineNotice } from "./ui/InlineNotice";
+import { SpendTally } from "./spending/SpendTally";
+import { SpendingSheet } from "./spending/SpendingSheet";
 
-type Panel = "preferences" | "characters" | null;
+type Panel = "preferences" | "characters" | "spending" | null;
 type Confirmation = { kind: "new" } | { kind: "character"; id: string; name: string } | null;
 
 export default function App() {
@@ -21,6 +23,7 @@ export default function App() {
   const follow = useRef(true);
   const persona = chat.state?.personas.find((entry) => entry.id === chat.state?.persona_id) ?? { id: "mira", name: "Mira", tagline: "Warm & easygoing" };
   const thoughts = chat.state?.thoughts_display ?? "tap";
+  const costDisplay = chat.state?.cost_display ?? "reply";
   const last = chat.items[chat.items.length - 1];
   const showTyping = chat.replying && (chat.typing || (last?.role === "assistant" && last.status === "streaming" && !last.bubbles.some(Boolean) && !(thoughts === "tap" && last.thinking)));
   const blocked = !chat.state || chat.loading || !!chat.pending;
@@ -89,7 +92,7 @@ export default function App() {
       <header className="conversation-header">
         <button type="button" className="mobile-character" aria-label="Choose character" onClick={() => setPanel("characters")}><Avatar id={persona.id} name={persona.name} size="small" /><span>{persona.name}</span><Icon name="chevron" size={16} /></button>
         <div className="conversation-caption"><span>{persona.name}</span><span className="header-separator">/</span><span>{shortDescription[persona.id]}</span></div>
-        <div className="header-actions"><span className="connection-label">{chat.health?.provider === "fake" ? "Demo replies" : chat.health ? "Model connected" : "Connecting…"}</span><Button type="button" className="header-new" onClick={startNew} aria-label="Start a new conversation" disabled={blocked || chat.admitting}><Icon name="plus" /><span>New conversation</span></Button><Button type="button" className="icon-button header-preferences" aria-label="Open preferences" title="Preferences" onClick={() => { chat.clearNotice(); setPanel("preferences"); }}><Icon name="settings" /></Button></div>
+        <div className="header-actions">{costDisplay !== "off" && chat.state && <SpendTally spending={chat.spending} lastCost={chat.lastCost} onOpen={() => { chat.clearNotice(); setPanel("spending"); }} />}<span className="connection-label">{chat.health?.provider === "fake" ? "Demo replies" : chat.health ? "Model connected" : "Connecting…"}</span><Button type="button" className="header-new" onClick={startNew} aria-label="Start a new conversation" disabled={blocked || chat.admitting}><Icon name="plus" /><span>New conversation</span></Button><Button type="button" className="icon-button header-preferences" aria-label="Open preferences" title="Preferences" onClick={() => { chat.clearNotice(); setPanel("preferences"); }}><Icon name="settings" /></Button></div>
       </header>
       <div className="messages" ref={scroller} onScroll={() => {
         const element = scroller.current;
@@ -102,7 +105,7 @@ export default function App() {
           {chat.loading && !chat.state ? <div className="page-loading" role="status"><span className="loading-mark" /><p>Opening your page…</p></div> : !chat.items.length ? <div className="empty-page">
             <span className="empty-kicker">YOUR PAGE WITH {persona.name.toUpperCase()}</span><Avatar id={persona.id} name={persona.name} size="large" /><h1>Start anywhere.</h1><p>A small thing. A long day.<br />Whatever's on your mind.</p><span className="empty-flourish" aria-hidden="true"><Icon name="leaf" size={30} /></span>
           </div> : <><div className="session-marker"><span>{dateLabel}</span><span>A conversation with {persona.name}</span></div><div className="conversation-thread" role="log" aria-label="Messages" aria-live="off">
-            {chat.items.map((item) => <Message key={item.key} item={item} persona={persona} thoughts={thoughts} />)}
+            {chat.items.map((item) => <Message key={item.key} item={item} persona={persona} thoughts={thoughts} costDisplay={costDisplay} />)}
             {showTyping && <div className="typing-row" role="status" aria-label={`${persona.name} is replying`}><Avatar id={persona.id} name={persona.name} /><div className="typing-note"><span /><span /><span /></div></div>}
           </div></>}
         </div>
@@ -121,8 +124,8 @@ export default function App() {
       </div>
     </section>
     <div className="sr-only" aria-live="polite" aria-atomic="true">{chat.announcement}</div>
-    {panel && <Dialog title={panel === "preferences" ? "Preferences" : "Your characters"} sheet onClose={() => setPanel(null)} busy={!!chat.pending}>
-      {panel === "preferences" ? <Preferences chat={chat} onChoose={chooseCharacter} /> : <><p className="panel-intro">Three different ways to see the day.</p><CharacterChoices chat={chat} onChoose={chooseCharacter} /><InlineNotice notice={chat.notice} onReconnect={() => void chat.load()} /></>}
+    {panel && <Dialog title={panel === "preferences" ? "Preferences" : panel === "spending" ? "Spending" : "Your characters"} sheet onClose={() => setPanel(null)} busy={!!chat.pending}>
+      {panel === "spending" ? <SpendingSheet spending={chat.spending} personaName={persona.name} /> : panel === "preferences" ? <Preferences chat={chat} onChoose={chooseCharacter} onOpenSpending={() => setPanel("spending")} /> : <><p className="panel-intro">Three different ways to see the day.</p><CharacterChoices chat={chat} onChoose={chooseCharacter} /><InlineNotice notice={chat.notice} onReconnect={() => void chat.load()} /></>}
     </Dialog>}
     {confirmation && <Dialog title={confirmation.kind === "new" ? "Start a new conversation?" : `Talk with ${confirmation.name}?`} onClose={() => setConfirmation(null)} busy={!!chat.pending}>
       <p className="confirmation-copy">{confirmation.kind === "new" ? "This ends your current conversation and opens a fresh page." : `This ends your current conversation with ${persona.name} and starts a new one with ${confirmation.name}.`} {chat.draft.trim() ? "Your unsent draft will be cleared. " : ""}The old local transcript may remain until its retention window ends.</p>

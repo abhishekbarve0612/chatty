@@ -72,7 +72,9 @@ async def test_streams_text_and_sends_cacheable_system():
 
     assert "".join(e.text for e in events if e.kind == "text") == "hey you"
     assert events[-1].kind == "done"
-    assert events[-1].usage.output_tokens == 9
+    assert events[-1].usage[0].output_tokens == 9
+    assert events[-1].usage[0].cache_read_tokens == 100
+    assert [e.kind for e in events if e.kind == "usage"] == ["usage"]
     body = captured["body"]
     assert body["system"][0]["cache_control"] == {"type": "ephemeral"}
     assert "cache_control" not in body["system"][1]

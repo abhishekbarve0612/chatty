@@ -77,6 +77,7 @@ Controls have visible focus and 44px primary touch targets. Reduced motion remov
 - `web/src/App.tsx`: shell, composer, scroll following, sheets and confirmations.
 - `web/src/conversation/Message.tsx`: grouped notes, timestamps, stickers, asides.
 - `web/src/preferences/Preferences.tsx`: character actions, native display radios, retention/model disclosure.
+- `web/src/spending/`: price stamp and receipt slip, header tally, Spending sheet (hero total, tiles, per-reply bars, breakdown tables).
 - `web/src/ui/`: Button, Avatar, Dialog, InlineNotice, Icon primitives.
 - `web/src/chat.ts`, `player.ts`, `api.ts`: reduction, one pacing owner, HTTP/SSE contracts.
 

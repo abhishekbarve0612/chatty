@@ -5,6 +5,11 @@ import userEvent from "@testing-library/user-event";
 import App from "./App";
 import type { AppState } from "./api";
 
+const zero = { calls: 0, usd: 0, uncached_usd: 0, incomplete: 0, input_tokens: 0, cache_write_tokens: 0, cache_read_tokens: 0, output_tokens: 0 };
+const noSpending = { conversation: zero, character: zero, today: zero, all_time: zero, demo: false };
+const replyCost = { status: "exact" as const, usd: 0.0005, model: "claude-opus-5-5", input_tokens: 40, cache_write_tokens: 0, cache_read_tokens: 900, output_tokens: 12, parts_usd: { input: 0.00016, cache_read: 0.00018, output: 0.00024 }, uncached_usd: 0.0008 };
+const spent = { ...zero, calls: 1, usd: 0.0005, uncached_usd: 0.0006, input_tokens: 40, cache_read_tokens: 900, output_tokens: 12 };
+const afterReply = { conversation: spent, character: spent, today: spent, all_time: spent, demo: false };
 const initial: AppState = {
   session_id: null, messages: [], persona_id: "mira", thoughts_display: "tap",
   personas: [
@@ -13,6 +18,7 @@ const initial: AppState = {
     { id: "sam", name: "Sam", tagline: "Thoughtful and candid" },
   ],
   max_message_chars: 8000, history: { session_gap_minutes: 30, max_retention_hours: 72 },
+  cost_display: "reply", spending: noSpending,
 };
 let server: AppState;
 let failSettings: boolean;
@@ -48,12 +54,13 @@ beforeEach(() => {
         { type: "accepted", session_id: "s" },
         { type: "thought_delta", text: "a gentle moment." },
         { type: "thought_done" }, { type: "bubble_start" },
-        { type: "text_delta", text: "I'm listening." }, { type: "completed" },
+        { type: "text_delta", text: "I'm listening." }, { type: "completed", cost: replyCost, spending: afterReply },
       ];
       return new Response(events.map((event, i) => `data: ${JSON.stringify({ turn_id: "t", seq: i + 1, ...event })}\n\n`).join(""), {
         headers: { "Content-Type": "text/event-stream" },
       });
     }
+    if (url === "/api/spending") return json({ totals: afterReply, conversation_calls: [{ ...replyCost, kind: "reply", created_at: "2026-10-16T10:00:00Z", message_id: 2 }], by_character: [{ ...afterReply.character, key: "mira", label: "Mira" }], by_kind: [{ ...afterReply.character, key: "reply", label: "Replies" }], by_model: [], prices: { as_of: "2026-10-16", source: "https://example.test/pricing" } });
     if (url.includes("/stop")) { if (held) deliver(streams.length - 1, { type: "stopped" }); return json({ stopped: true }); }
     throw new Error(`Unexpected request: ${url}`);
   });
@@ -185,5 +192,37 @@ describe("notebook conversation", () => {
     await screen.findByText("Couldn't start a fresh page.");
     expect(screen.getByText("keep this page")).toBeTruthy();
     expect((input as HTMLTextAreaElement).value).toBe("keep this draft");
+  });
+
+  it("ends each reply with its price, a receipt, and an updated running total", async () => {
+    const user = userEvent.setup(); render(<App />);
+    expect((await screen.findByRole("button", { name: /This conversation has cost \$0\. Open spending/ }))).toBeTruthy();
+    await user.type(await screen.findByRole("textbox", { name: "Message Mira" }), "hello");
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+    const stamp = await screen.findByRole("button", { name: /This reply cost \$0\.0005/ });
+    await user.click(stamp);
+    const receipt = screen.getByRole("group", { name: "Reply receipt" });
+    expect(within(receipt).getByText("Remembered context")).toBeTruthy();
+    expect(within(receipt).getByText("900 tok")).toBeTruthy();
+    expect(within(receipt).getByText(/Caching saved \$0\.0003/)).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: /This conversation has cost \$0\.0005/ }));
+    const sheet = await screen.findByRole("dialog", { name: "Spending" });
+    expect(await within(sheet).findByRole("button", { name: "Reply 1: $0.0005" })).toBeTruthy();
+    expect(within(sheet).getByText(/Background work, like memory consolidation/)).toBeTruthy();
+  });
+
+  it("can hide per-reply prices or all costs", async () => {
+    server = { ...server, cost_display: "off" };
+    const user = userEvent.setup(); render(<App />);
+    await user.type(await screen.findByRole("textbox", { name: "Message Mira" }), "hello");
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+    await screen.findByText("I'm listening.");
+    expect(screen.queryByRole("button", { name: /This reply cost/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Open spending/ })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Preferences" }));
+    await user.click(screen.getByRole("radio", { name: /Running total only/ }));
+    await user.click(screen.getByRole("button", { name: "Close Preferences" }));
+    expect(await screen.findByRole("button", { name: /Open spending/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /This reply cost/ })).toBeNull();
   });
 });

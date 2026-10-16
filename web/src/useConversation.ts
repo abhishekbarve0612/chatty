@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ApiError, type AppState, type Health, type ThoughtsDisplay, endConversation, getHealth, getState, stopTurn, streamTurn, updateSettings } from "./api";
+import { ApiError, type AppState, type Cost, type Health, type SettingsPatch, type SpendingTotals, endConversation, getHealth, getState, stopTurn, streamTurn, updateSettings } from "./api";
 import { applyEvent, fromStored, replyItem, userItem, type ChatItem } from "./chat";
 import { ReplyPlayer } from "./player";
 
@@ -24,6 +24,9 @@ export function useConversation() {
   const [pending, setPending] = useState<string | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [announcement, setAnnouncement] = useState("");
+  const [spending, setSpending] = useState<SpendingTotals | null>(null);
+  /** The latest reply's cost, for the running tally's "+$…" moment. */
+  const [lastCost, setLastCost] = useState<{ cost: Cost; at: number } | null>(null);
   const active = useRef<ActiveTurn | null>(null);
   const mounted = useRef(false);
   const loadingVersion = useRef(0);
@@ -48,7 +51,7 @@ export function useConversation() {
       if (!mounted.current || version !== loadingVersion.current) return;
       const [nextState, nextHealth] = await Promise.all([getState(), getHealth()]);
       if (!mounted.current || version !== loadingVersion.current) return;
-      setState(nextState); setHealth(nextHealth); setItems(fromStored(nextState.messages));
+      setState(nextState); setHealth(nextHealth); setItems(fromStored(nextState.messages)); setSpending(nextState.spending ?? null);
       setNotice(null);
     } catch {
       if (mounted.current && version === loadingVersion.current) setNotice({ message: "Can't reach Chatty. Check that the server is running, then reconnect.", reconnect: true });
@@ -84,7 +87,12 @@ export function useConversation() {
     const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
     turn.player = new ReplyPlayer(
       (event) => {
-        if (mounted.current && renderingVersion === contentVersion.current) setItems((previous) => applyEvent(previous, event, replyKey, userKey));
+        if (!mounted.current) return;
+        if ((event.type === "completed" || event.type === "stopped" || event.type === "error") && event.spending) {
+          setSpending(event.spending);
+          if (event.cost) setLastCost({ cost: event.cost, at: Date.now() });
+        }
+        if (renderingVersion === contentVersion.current) setItems((previous) => applyEvent(previous, event, replyKey, userKey));
       },
       (value) => { if (mounted.current && active.current === turn) setTyping(value); },
       { skipAsideBeat: state.thoughts_display === "hidden", reducedMotion },
@@ -121,7 +129,7 @@ export function useConversation() {
     } finally {
       turn.player.close(); await playing;
       if (mounted.current) {
-        setItems((previous) => previous.filter((item) => item.key !== replyKey || item.bubbles.some(Boolean) || item.thought || item.status === "error"));
+        setItems((previous) => previous.filter((item) => item.key !== replyKey || item.bubbles.some(Boolean) || item.thought || item.cost || item.status === "error"));
         if (active.current === turn) {
           active.current = null; admission.current = false;
           setAdmitting(false); setReplying(false); setTyping(false);
@@ -143,7 +151,7 @@ export function useConversation() {
     }
   };
 
-  const changeSettings = async (patch: { persona_id?: string; thoughts_display?: ThoughtsDisplay }) => {
+  const changeSettings = async (patch: SettingsPatch) => {
     if (mutation.current || admission.current) return false;
     mutation.current = true; setPending("settings"); setNotice(null);
     loadingVersion.current++; setLoading(false);
@@ -151,7 +159,7 @@ export function useConversation() {
       if (patch.persona_id) await stop();
       const next = await updateSettings(patch);
       if (!mounted.current) return false;
-      setState(next);
+      setState(next); setSpending(next.spending ?? null);
       if (patch.persona_id || next.session_id !== state?.session_id) {
         contentVersion.current++;
         setItems(fromStored(next.messages));
@@ -172,7 +180,7 @@ export function useConversation() {
       await stop(); const next = await endConversation();
       if (!mounted.current) return false;
       contentVersion.current++;
-      setState(next); setItems(fromStored(next.messages)); setDraft("");
+      setState(next); setSpending(next.spending ?? null); setItems(fromStored(next.messages)); setDraft("");
       setAnnouncement("A new conversation is ready."); return true;
     } catch (error) {
       if (mounted.current) setNotice({ message: error instanceof ApiError ? error.message : "Couldn't confirm the new conversation. Reconnect to check its state.", reconnect: true });
@@ -180,5 +188,5 @@ export function useConversation() {
     } finally { mutation.current = false; if (mounted.current) setPending(null); }
   };
 
-  return { state, health, items, draft, setDraft, loading, replying, admitting, typing, pending, notice, announcement, load, send, stop, changeSettings, newConversation, clearNotice: () => setNotice(null) };
+  return { spending, lastCost, state, health, items, draft, setDraft, loading, replying, admitting, typing, pending, notice, announcement, load, send, stop, changeSettings, newConversation, clearNotice: () => setNotice(null) };
 }

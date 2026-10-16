@@ -1,4 +1,4 @@
-import type { StoredMessage, TurnEvent } from "./api";
+import type { Cost, StoredMessage, TurnEvent } from "./api";
 
 export type ItemStatus = "done" | "streaming" | "stopped" | "error";
 
@@ -14,6 +14,8 @@ export interface ChatItem {
   reaction: string | null;
   status: ItemStatus;
   error?: string;
+  /** On a reply: what it cost, once known. */
+  cost?: Cost | null;
 }
 
 const REACT = /<react>(.*?)<\/react>/g;
@@ -33,7 +35,7 @@ export function fromStored(messages: StoredMessage[]): ChatItem[] {
       .split("<split>")
       .map((b) => b.trim())
       .filter(Boolean);
-    if (!bubbles.length && !m.thought) continue;
+    if (!bubbles.length && !m.thought && !m.cost) continue;
     items.push({
       key: `m${m.id}`,
       serverId: m.id,
@@ -44,6 +46,7 @@ export function fromStored(messages: StoredMessage[]): ChatItem[] {
       thinking: false,
       reaction: null,
       status: m.interrupted ? "stopped" : "done",
+      cost: m.cost ?? null,
     });
   }
   return items;
@@ -75,15 +78,16 @@ export function applyEvent(items: ChatItem[], event: TurnEvent, replyKey: string
         return { ...item, bubbles };
       }
       case "completed":
-        return { ...item, thinking: false, status: "done" };
+        return { ...item, thinking: false, status: "done", cost: event.cost ?? item.cost };
       case "stopped":
-        return { ...item, thinking: false, status: "stopped" };
+        return { ...item, thinking: false, status: "stopped", cost: event.cost ?? item.cost };
       case "error":
         return {
           ...item,
           thinking: false,
           status: "error",
           error: event.message,
+          cost: event.cost ?? item.cost,
           bubbles: event.discard ? [] : item.bubbles,
           thought: event.discard ? null : item.thought,
         };

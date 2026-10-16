@@ -1,8 +1,10 @@
 """Provider-neutral speaker interface."""
 
 from collections.abc import AsyncIterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Literal, Protocol
+
+from chatty.pricing import UsagePart
 
 
 @dataclass(frozen=True)
@@ -23,17 +25,13 @@ class SpeakerRequest:
 
 
 @dataclass(frozen=True)
-class Usage:
-    input_tokens: int | None = None
-    output_tokens: int | None = None
-    cache_read_tokens: int | None = None
-
-
-@dataclass(frozen=True)
 class ProviderEvent:
-    kind: Literal["text", "done", "declined"]
+    # "usage" reports tokens known so far (the prompt side arrives before any text), so a
+    # reply that is stopped early can still be costed. "done"/"declined" carry the final
+    # usage, one part per model call (more than one when a fallback model took over).
+    kind: Literal["text", "usage", "done", "declined"]
     text: str = ""
-    usage: Usage = field(default_factory=Usage)
+    usage: tuple[UsagePart, ...] = ()
 
 
 class ProviderError(Exception):

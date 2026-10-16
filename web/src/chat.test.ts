@@ -101,3 +101,23 @@ describe("ReplyPlayer", () => {
     expect(seen).toEqual(["thought_done", "bubble_start", "text_delta", "bubble_start", "text_delta", "stopped"]);
   });
 });
+
+describe("costs", () => {
+  it("formats small amounts readably and marks lower bounds", async () => {
+    const { usd, costLabel } = await import("./spending/format");
+    expect(usd(0.0005)).toBe("$0.0005");
+    expect(usd(0.01234)).toBe("$0.0123");
+    expect(usd(1.239)).toBe("$1.24");
+    expect(usd(0.00004)).toBe("<$0.0001");
+    const base = { model: "m", input_tokens: 10, cache_write_tokens: 0, cache_read_tokens: 0, output_tokens: null, parts_usd: {} };
+    expect(costLabel({ ...base, status: "partial", usd: 0.0003 })).toBe("≥ $0.0003");
+    expect(costLabel({ ...base, status: "unknown", usd: null })).toBe("Cost unknown");
+    expect(costLabel({ ...base, status: "demo", usd: 0 })).toBe("Demo · free");
+  });
+
+  it("attaches a reply's cost from its terminal event", () => {
+    const cost = { status: "exact" as const, usd: 0.001, model: "m", input_tokens: 1, cache_write_tokens: 0, cache_read_tokens: 0, output_tokens: 1, parts_usd: {} };
+    const items = applyEvent([userItem("u", "hi"), replyItem("r")], { type: "completed", turn_id: "t", seq: 1, cost } as TurnEvent, "r", "u");
+    expect(items[1].cost).toEqual(cost);
+  });
+});

@@ -4,11 +4,14 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useConversation } from "./useConversation";
 import type { AppState } from "./api";
 
+const zero = { calls: 0, usd: 0, uncached_usd: 0, incomplete: 0, input_tokens: 0, cache_write_tokens: 0, cache_read_tokens: 0, output_tokens: 0 };
+const noSpending = { conversation: zero, character: zero, today: zero, all_time: zero, demo: false };
 const original: AppState = {
   session_id: "old", persona_id: "mira", thoughts_display: "tap",
   messages: [{ id: 1, role: "user", content: "old page", thought: null, interrupted: false, created_at: "2026-10-16T10:00:00Z" }],
   personas: [{ id: "mira", name: "Mira", tagline: "Warm" }, { id: "jules", name: "Jules", tagline: "Dry wit" }],
   max_message_chars: 8000, history: { session_gap_minutes: 30, max_retention_hours: 72 },
+  cost_display: "reply", spending: noSpending,
 };
 const json = (value: unknown) => new Response(JSON.stringify(value));
 let server: AppState;

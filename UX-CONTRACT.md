@@ -73,6 +73,13 @@ No table-selection, upload, date-picker, account, or payment capability is neede
 - Use semantic controls, visible focus, WCAG AA contrast targets, touch-friendly targets, reduced motion, and a readable 16px message baseline. Do not rely on color or hover alone.
 - Modal sheets/dialogs trap focus, isolate background content, support Escape, and restore trigger focus. Desktop also uses a modal sheet for consistent behavior; no nonmodal drawer is shipped.
 
+## Cost transparency
+
+- Every model call is recorded in one server-side ledger (`spend` table, `src/chatty/spending.py`) with kind, model, input/cache-write/cache-read/output tokens, and estimated USD. Replies record kind `reply`; background jobs must record their own kind through `Spending.record`, so totals always include them. The ledger stores no message text and outlives transcripts.
+- Each reply's terminal event (`completed`, `stopped`, `error`) carries `cost` (that call) and `spending` (running totals: conversation, character, today, all time). `/api/state` returns per-message `cost` and current `spending`; `/api/spending` returns the full report.
+- Costs are estimates at dated list prices, never presented as a bill. A stopped reply whose output was not reported shows "≥" (a lower bound). A model without a known price shows tokens only. Demo replies show "Demo · free". Never show an unknown cost as $0.
+- Display is backend-owned (`cost_display`: `reply`, `total`, `off`). Hiding costs never stops recording them. The header tally opens the Spending sheet; per-reply stamps unfold a receipt below the reply.
+
 ## Future memory surface
 
 Ship lists before the graph: People, Topics, Episodes, and Threads, each with readable details. Show vivid/hazy/faint in text, not opacity alone. The graph is an alternative navigation view with a list equivalent and keyboard access.

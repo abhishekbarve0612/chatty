@@ -13,16 +13,19 @@ from zoneinfo import ZoneInfo
 from chatty.config import Settings
 from chatty.markup import MarkupParser, Piece, render
 from chatty.personas import DEFAULT_PERSONA_ID, PERSONAS, Persona
+from chatty.pricing import UsagePart
 from chatty.prompt import VolatileContext, history, load_board, previous_tail, stable_system
 from chatty.prompt import volatile_system as build_volatile
 from chatty.providers.base import Provider, ProviderError, SpeakerRequest
 from chatty.retention import retention_for
 from chatty.rhythm import analyse_turn
+from chatty.spending import Spending
 from chatty.store import MessageRow, SessionRow, Store
 
 log = logging.getLogger(__name__)
 
 THOUGHT_MODES = ("tap", "hidden")
+COST_DISPLAYS = ("reply", "total", "off")
 _LAST_SEEN = "last_seen_at"
 
 
@@ -67,6 +70,7 @@ class Conversation:
         self._tz = ZoneInfo(settings.timezone)
         self._admission = asyncio.Lock()
         self._active: Turn | None = None
+        self.spending = Spending(store, tz=self._tz, clock=clock, demo=provider.name == "fake")
 
     # settings
 
@@ -77,13 +81,22 @@ class Conversation:
     async def thoughts_mode(self) -> str:
         return await self._store.get_setting("thoughts_display") or "tap"
 
+    async def cost_display(self) -> str:
+        return await self._store.get_setting("cost_display") or "reply"
+
     async def update_settings(
-        self, *, persona_id: str | None = None, thoughts_display: str | None = None
+        self,
+        *,
+        persona_id: str | None = None,
+        thoughts_display: str | None = None,
+        cost_display: str | None = None,
     ) -> None:
         if persona_id is not None and persona_id not in PERSONAS:
             raise TurnRejected("unknown_persona", "No character with that id.", 422)
         if thoughts_display is not None and thoughts_display not in THOUGHT_MODES:
             raise TurnRejected("bad_setting", "thoughts_display must be tap or hidden.", 422)
+        if cost_display is not None and cost_display not in COST_DISPLAYS:
+            raise TurnRejected("bad_setting", "cost_display must be reply, total or off.", 422)
         async with self._admission:
             if persona_id is not None and persona_id != (await self.persona()).id:
                 await self._cancel_active()
@@ -93,6 +106,8 @@ class Conversation:
                 await self._store.set_setting("persona_id", persona_id)
             if thoughts_display is not None:
                 await self._store.set_setting("thoughts_display", thoughts_display)
+            if cost_display is not None:
+                await self._store.set_setting("cost_display", cost_display)
 
     # sessions
 
@@ -136,12 +151,15 @@ class Conversation:
         now = self._clock()
         session = await self._current_session(now)
         rows = await self._store.messages(session.id) if session else []
+        costs = await self._store.message_costs(session.id) if session else {}
         persona = await self.persona()
         return {
             "session_id": session.id if session else None,
-            "messages": [_public_message(r) for r in rows],
+            "messages": [_public_message(r, costs.get(r.id)) for r in rows],
             "persona_id": persona.id,
             "thoughts_display": await self.thoughts_mode(),
+            "cost_display": await self.cost_display(),
+            "spending": await self.spending.totals(session.id if session else None, persona.id),
             "max_message_chars": self._settings.max_message_chars,
             "history": {
                 "session_gap_minutes": self._settings.session_gap_minutes,
@@ -213,7 +231,9 @@ class Conversation:
 
             turn = Turn(id=uuid.uuid4().hex)
             turn.put("accepted", session_id=session.id)
-            turn.task = asyncio.create_task(self._generate(turn, request, session.id, reply_id))
+            turn.task = asyncio.create_task(
+                self._generate(turn, request, session.id, persona.id, reply_id)
+            )
             self._active = turn
             return turn
 
@@ -238,10 +258,16 @@ class Conversation:
             await turn.task
 
     async def _generate(
-        self, turn: Turn, request: SpeakerRequest, session_id: str, reply_id: int
+        self,
+        turn: Turn,
+        request: SpeakerRequest,
+        session_id: str,
+        persona_id: str,
+        reply_id: int,
     ) -> None:
         parser = MarkupParser()
         pieces: list[Piece] = []
+        usage: tuple[UsagePart, ...] = ()
 
         def emit(new: list[Piece]) -> None:
             for piece in new:
@@ -265,11 +291,24 @@ class Conversation:
             )
             await self._store.touch_session(session_id, self._clock())
 
+        async def receipt() -> dict[str, Any]:
+            """Every reply ends with what it cost and the updated running totals."""
+            cost = await self.spending.record(
+                "reply", usage, session_id=session_id, persona_id=persona_id, message_id=reply_id
+            )
+            return {
+                "cost": cost.as_dict(),
+                "spending": await self.spending.totals(session_id, persona_id),
+            }
+
         try:
             async for event in self._provider.stream(request):
                 if event.kind == "text":
                     emit(parser.feed(event.text))
+                elif event.kind == "usage":
+                    usage = event.usage
                 elif event.kind == "declined":
+                    usage = event.usage
                     await save(interrupted=True, discard=True)
                     turn.put(
                         "error",
@@ -277,42 +316,54 @@ class Conversation:
                         message="That reply couldn't be completed.",
                         retryable=False,
                         discard=True,
+                        **await receipt(),
                     )
                     return
                 elif event.kind == "done":
+                    usage = event.usage
                     emit(parser.close())
                     await save(interrupted=False)
-                    turn.put(
-                        "completed",
-                        usage={
-                            "input_tokens": event.usage.input_tokens,
-                            "output_tokens": event.usage.output_tokens,
-                            "cache_read_tokens": event.usage.cache_read_tokens,
-                        },
-                    )
+                    turn.put("completed", **await receipt())
                     return
             raise ProviderError("stream_ended", "The reply ended unexpectedly.", retryable=True)
         except asyncio.CancelledError:
             emit(parser.close())
-            await asyncio.shield(save(interrupted=True))
-            turn.put("stopped")
+
+            async def wrap_up() -> dict[str, Any]:
+                await save(interrupted=True)
+                return await receipt()
+
+            turn.put("stopped", **await asyncio.shield(wrap_up()))
             raise
         except ProviderError as exc:
             emit(parser.close())
             await save(interrupted=True)
-            turn.put("error", code=exc.code, message=exc.message, retryable=exc.retryable)
+            turn.put(
+                "error",
+                code=exc.code,
+                message=exc.message,
+                retryable=exc.retryable,
+                **await receipt(),
+            )
         except Exception:
             log.exception("reply generation failed")
             emit(parser.close())
             await save(interrupted=True)
-            turn.put("error", code="internal", message="Something went wrong.", retryable=True)
+            turn.put(
+                "error",
+                code="internal",
+                message="Something went wrong.",
+                retryable=True,
+                **await receipt(),
+            )
         finally:
             turn.finished = True
             turn.events.put_nowait(None)
 
 
-def _public_message(row: MessageRow) -> dict[str, Any]:
+def _public_message(row: MessageRow, cost: dict | None = None) -> dict[str, Any]:
     return {
+        "cost": cost,
         "id": row.id,
         "role": row.role,
         "content": row.content,

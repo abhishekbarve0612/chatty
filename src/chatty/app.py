@@ -30,6 +30,7 @@ class TurnBody(BaseModel):
 class SettingsBody(BaseModel):
     persona_id: str | None = None
     thoughts_display: str | None = None
+    cost_display: str | None = None
 
 
 def build_provider(settings: Settings) -> Provider:
@@ -110,9 +111,17 @@ def create_app(
     @app.patch("/api/settings")
     async def update_settings(body: SettingsBody, request: Request) -> dict:
         await conv(request).update_settings(
-            persona_id=body.persona_id, thoughts_display=body.thoughts_display
+            persona_id=body.persona_id,
+            thoughts_display=body.thoughts_display,
+            cost_display=body.cost_display,
         )
         return await conv(request).snapshot()
+
+    @app.get("/api/spending")
+    async def spending(request: Request) -> dict:
+        conversation = conv(request)
+        snap = await conversation.snapshot()
+        return await conversation.spending.report(snap["session_id"], snap["persona_id"])
 
     @app.post("/api/conversation/end")
     async def end_conversation(request: Request) -> dict:

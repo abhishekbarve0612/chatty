@@ -1,4 +1,62 @@
 export type ThoughtsDisplay = "tap" | "hidden";
+export type CostDisplay = "reply" | "total" | "off";
+export type CostStatus = "exact" | "partial" | "unpriced" | "demo" | "unknown";
+
+/** What one model call cost. usd is a lower bound when status is "partial". */
+export interface Cost {
+  status: CostStatus;
+  usd: number | null;
+  model: string | null;
+  input_tokens: number;
+  cache_write_tokens: number;
+  cache_read_tokens: number;
+  output_tokens: number | null;
+  parts_usd: Partial<Record<"input" | "cache_write" | "cache_read" | "output", number>>;
+  uncached_usd?: number | null;
+}
+
+export interface SpendTotal {
+  key?: string | null;
+  label?: string;
+  calls: number;
+  usd: number;
+  uncached_usd: number;
+  /** Calls whose cost is a lower bound or unknown. */
+  incomplete: number;
+  input_tokens: number;
+  cache_write_tokens: number;
+  cache_read_tokens: number;
+  output_tokens: number;
+}
+
+export interface SpendingTotals {
+  conversation: SpendTotal;
+  character: SpendTotal;
+  today: SpendTotal;
+  all_time: SpendTotal;
+  demo: boolean;
+}
+
+export interface SpendCall extends Cost {
+  kind: string;
+  created_at: string;
+  message_id: number | null;
+}
+
+export interface SpendingReport {
+  totals: SpendingTotals;
+  conversation_calls: SpendCall[];
+  by_character: SpendTotal[];
+  by_kind: SpendTotal[];
+  by_model: SpendTotal[];
+  prices: { as_of: string; source: string };
+}
+
+/** Sent at the end of every reply: its own cost plus the updated running totals. */
+export interface Receipt {
+  cost?: Cost;
+  spending?: SpendingTotals;
+}
 
 export interface PersonaSummary {
   id: string;
@@ -13,6 +71,7 @@ export interface StoredMessage {
   thought: string | null;
   interrupted: boolean;
   created_at: string;
+  cost?: Cost | null;
 }
 
 export interface AppState {
@@ -20,6 +79,8 @@ export interface AppState {
   messages: StoredMessage[];
   persona_id: string;
   thoughts_display: ThoughtsDisplay;
+  cost_display: CostDisplay;
+  spending: SpendingTotals;
   personas: PersonaSummary[];
   max_message_chars: number;
   history: { session_gap_minutes: number; max_retention_hours: number };
@@ -38,9 +99,9 @@ export type TurnEvent =
   | { type: "bubble_start"; turn_id: string; seq: number }
   | { type: "text_delta"; turn_id: string; seq: number; text: string }
   | { type: "reaction"; turn_id: string; seq: number; emoji: string }
-  | { type: "completed"; turn_id: string; seq: number }
-  | { type: "stopped"; turn_id: string; seq: number }
-  | {
+  | ({ type: "completed"; turn_id: string; seq: number } & Receipt)
+  | ({ type: "stopped"; turn_id: string; seq: number } & Receipt)
+  | ({
       type: "error";
       turn_id: string;
       seq: number;
@@ -48,7 +109,7 @@ export type TurnEvent =
       message: string;
       retryable: boolean;
       discard?: boolean;
-    };
+    } & Receipt);
 
 export class ApiError extends Error {
   constructor(
@@ -71,7 +132,10 @@ const requestSignal = () => AbortSignal.timeout(15_000);
 export const getHealth = () => fetch("/api/health", { signal: requestSignal() }).then((r) => json<Health>(r));
 export const getState = () => fetch("/api/state", { signal: requestSignal() }).then((r) => json<AppState>(r));
 
-export const updateSettings = (patch: { persona_id?: string; thoughts_display?: ThoughtsDisplay }) =>
+export const getSpending = () => fetch("/api/spending", { signal: requestSignal() }).then((r) => json<SpendingReport>(r));
+
+export type SettingsPatch = { persona_id?: string; thoughts_display?: ThoughtsDisplay; cost_display?: CostDisplay };
+export const updateSettings = (patch: SettingsPatch) =>
   fetch("/api/settings", {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },

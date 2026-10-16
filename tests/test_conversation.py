@@ -215,3 +215,117 @@ async def test_state_exposes_configured_frontend_limits(settings, store, clock):
         "session_gap_minutes": settings.session_gap_minutes,
         "max_retention_hours": settings.max_retention_hours,
     }
+
+
+class PricedFake(FakeProvider):
+    """Fake replies that report Haiku-priced usage, as a real provider would."""
+
+    name = "priced-fake"
+
+    async def stream(self, request):
+        from chatty.pricing import UsagePart
+        from chatty.providers.base import ProviderEvent
+
+        async for event in super().stream(request):
+            if event.kind == "usage":
+                yield ProviderEvent(
+                    "usage", usage=(UsagePart("claude-haiku-5-5", input_tokens=2_000),)
+                )
+            elif event.kind == "done":
+                yield ProviderEvent(
+                    "done",
+                    usage=(
+                        UsagePart(
+                            "claude-haiku-5-5",
+                            input_tokens=2_000,
+                            cache_read_tokens=1_000,
+                            output_tokens=100,
+                        ),
+                    ),
+                )
+            else:
+                yield event
+
+
+async def test_every_reply_ends_with_a_receipt_and_running_totals(settings, store, clock):
+    conv = Conversation(settings, store, PricedFake(["hey", "sure"], chunk_delay=0), clock=clock)
+    first = (await collect(await conv.start_turn("hi")))[-1]
+    second = (await collect(await conv.start_turn("again")))[-1]
+
+    one_turn = 2_000 * 0.10 / 1e6 + 1_000 * 0.01 / 1e6 + 100 * 0.50 / 1e6
+    assert first["cost"]["status"] == "exact"
+    assert first["cost"]["usd"] == pytest.approx(one_turn)
+    assert first["cost"]["input_tokens"] == 2_000 and first["cost"]["output_tokens"] == 100
+    assert second["spending"]["conversation"]["usd"] == pytest.approx(2 * one_turn)
+    assert second["spending"]["conversation"]["calls"] == 2
+    assert second["spending"]["all_time"]["usd"] == pytest.approx(2 * one_turn)
+
+    snap = await conv.snapshot()
+    reply = snap["messages"][1]
+    assert reply["cost"]["usd"] == pytest.approx(one_turn)
+    assert reply["cost"]["parts_usd"]["output"] == pytest.approx(100 * 0.50 / 1e6)
+    assert snap["messages"][0]["cost"] is None
+
+
+async def test_stopped_reply_records_a_lower_bound(settings, store, clock):
+    provider = PricedFake(["a long long long reply"], chunk_delay=0.05)
+    conv = Conversation(settings, store, provider, clock=clock)
+    turn = await conv.start_turn("tell me something")
+    events = []
+    async for event in turn.stream():
+        events.append(event)
+        if event["type"] == "text_delta":
+            await conv.stop(turn.id)
+    stopped = events[-1]
+    assert stopped["type"] == "stopped"
+    assert stopped["cost"]["status"] == "partial"
+    assert stopped["cost"]["usd"] == pytest.approx(2_000 * 0.10 / 1e6)
+    assert stopped["spending"]["conversation"]["incomplete"] == 1
+
+
+async def test_totals_outlive_forgotten_transcripts(settings, store, clock):
+    conv = Conversation(settings, store, PricedFake(["hey"], chunk_delay=0), clock=clock)
+    await collect(await conv.start_turn("hi"))
+    clock.advance(minutes=45)
+    await conv.sweep()
+    clock.advance(hours=4)
+    await conv.sweep()
+    assert (await conv.snapshot())["messages"] == []
+
+    report = await conv.spending.report(None, "mira")
+    assert report["totals"]["all_time"]["calls"] == 1
+    assert report["by_character"][0]["label"] == "Mira"
+    assert report["by_kind"][0]["label"] == "Replies"
+
+
+async def test_demo_mode_counts_tokens_but_costs_nothing(settings, store, clock):
+    conv = Conversation(settings, store, FakeProvider(["hey there"], chunk_delay=0), clock=clock)
+    done = (await collect(await conv.start_turn("hi")))[-1]
+    assert done["cost"]["status"] == "demo" and done["cost"]["usd"] == 0.0
+    assert done["cost"]["input_tokens"] > 0
+    assert done["spending"]["demo"] is True
+
+
+async def test_cost_display_setting(settings, store, clock):
+    conv = Conversation(settings, store, FakeProvider(chunk_delay=0), clock=clock)
+    assert (await conv.snapshot())["cost_display"] == "reply"
+    await conv.update_settings(cost_display="total")
+    assert (await conv.snapshot())["cost_display"] == "total"
+    with pytest.raises(TurnRejected):
+        await conv.update_settings(cost_display="loud")
+
+
+async def test_http_spending_report(settings):
+    app = create_app(settings, provider=PricedFake(["hey"], chunk_delay=0))
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            r = await client.post("/api/turns", json={"message": "hi"})
+            assert '"cost"' in r.text and '"spending"' in r.text
+            report = (await client.get("/api/spending")).json()
+            assert report["totals"]["conversation"]["calls"] == 1
+            assert report["conversation_calls"][0]["kind"] == "reply"
+            assert report["prices"]["as_of"] == "2026-10-16"
+            state = (await client.get("/api/state")).json()
+            assert state["spending"]["all_time"]["calls"] == 1
+            assert state["messages"][1]["cost"]["status"] == "exact"

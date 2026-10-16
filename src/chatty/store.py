@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
+from chatty.pricing import Cost
 from chatty.retention import Retention, SessionStats
 from chatty.rhythm import word_count
 
@@ -43,6 +44,31 @@ CREATE TABLE IF NOT EXISTS messages (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS messages_by_session ON messages(session_id, id);
+
+-- Every model call the app makes, with tokens and estimated cost. Metadata only: no
+-- message text, and no foreign keys, so totals outlive the transcripts they came from.
+CREATE TABLE IF NOT EXISTS spend (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    session_id TEXT,
+    persona_id TEXT,
+    message_id INTEGER,
+    model TEXT,
+    status TEXT NOT NULL,
+    usd REAL,
+    uncached_usd REAL,
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER,
+    input_usd REAL,
+    cache_write_usd REAL,
+    cache_read_usd REAL,
+    output_usd REAL
+);
+CREATE INDEX IF NOT EXISTS spend_by_session ON spend(session_id);
+CREATE INDEX IF NOT EXISTS spend_by_message ON spend(message_id);
 """
 
 
@@ -262,6 +288,97 @@ class Store:
 
         await self._run(q)
 
+    # spend
+
+    async def record_spend(
+        self,
+        kind: str,
+        cost: Cost,
+        now: datetime,
+        *,
+        session_id: str | None = None,
+        persona_id: str | None = None,
+        message_id: int | None = None,
+    ) -> None:
+        await self._run(
+            lambda: self._conn.execute(
+                "INSERT INTO spend(kind, created_at, session_id, persona_id, message_id, model, "
+                "status, usd, uncached_usd, input_tokens, cache_write_tokens, cache_read_tokens, "
+                "output_tokens, input_usd, cache_write_usd, cache_read_usd, output_usd) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    kind,
+                    _ts(now),
+                    session_id,
+                    persona_id,
+                    message_id,
+                    cost.model,
+                    cost.status,
+                    cost.usd,
+                    cost.uncached_usd,
+                    cost.input_tokens,
+                    cost.cache_write_tokens,
+                    cost.cache_read_tokens,
+                    cost.output_tokens,
+                    cost.parts_usd.get("input"),
+                    cost.parts_usd.get("cache_write"),
+                    cost.parts_usd.get("cache_read"),
+                    cost.parts_usd.get("output"),
+                ),
+            )
+        )
+
+    async def message_costs(self, session_id: str) -> dict[int, dict]:
+        def q():
+            return self._conn.execute(
+                "SELECT * FROM spend WHERE session_id = ? AND message_id IS NOT NULL",
+                (session_id,),
+            ).fetchall()
+
+        return {r["message_id"]: _spend_dict(r) for r in await self._run(q)}
+
+    async def spend_rows(self, session_id: str) -> list[dict]:
+        def q():
+            return self._conn.execute(
+                "SELECT * FROM spend WHERE session_id = ? ORDER BY id", (session_id,)
+            ).fetchall()
+
+        return [_spend_dict(r) for r in await self._run(q)]
+
+    async def spend_totals(
+        self, *, where: str = "1 = 1", params: tuple = (), group_by: str | None = None
+    ) -> list[dict]:
+        """Sum spend. `where` and `group_by` are fixed SQL fragments from this codebase."""
+        group = f", {group_by} AS key" if group_by else ", NULL AS key"
+        sql = (
+            "SELECT COUNT(*) AS calls, COALESCE(SUM(usd), 0) AS usd, "
+            "COALESCE(SUM(uncached_usd), 0) AS uncached_usd, "
+            "SUM(CASE WHEN status IN ('partial', 'unknown', 'unpriced') THEN 1 ELSE 0 END) "
+            "AS incomplete, SUM(input_tokens) AS input_tokens, "
+            "SUM(cache_write_tokens) AS cache_write_tokens, "
+            "SUM(cache_read_tokens) AS cache_read_tokens, "
+            f"COALESCE(SUM(output_tokens), 0) AS output_tokens{group} FROM spend WHERE {where}"
+        )
+        if group_by:
+            sql += f" GROUP BY {group_by}"
+
+        rows = await self._run(lambda: self._conn.execute(sql, params).fetchall())
+        return [
+            {
+                "key": r["key"],
+                "calls": r["calls"],
+                "usd": round(r["usd"], 8),
+                "uncached_usd": round(r["uncached_usd"], 8),
+                "incomplete": r["incomplete"] or 0,
+                "input_tokens": r["input_tokens"] or 0,
+                "cache_write_tokens": r["cache_write_tokens"] or 0,
+                "cache_read_tokens": r["cache_read_tokens"] or 0,
+                "output_tokens": r["output_tokens"] or 0,
+            }
+            for r in rows
+            if r["calls"]
+        ]
+
     async def messages(self, session_id: str) -> list[MessageRow]:
         def q():
             return self._conn.execute(
@@ -269,6 +386,27 @@ class Store:
             ).fetchall()
 
         return [_message(r) for r in await self._run(q)]
+
+
+def _spend_dict(row: sqlite3.Row) -> dict:
+    return {
+        "kind": row["kind"],
+        "created_at": row["created_at"],
+        "message_id": row["message_id"],
+        "model": row["model"],
+        "status": row["status"],
+        "usd": row["usd"],
+        "uncached_usd": row["uncached_usd"],
+        "input_tokens": row["input_tokens"],
+        "cache_write_tokens": row["cache_write_tokens"],
+        "cache_read_tokens": row["cache_read_tokens"],
+        "output_tokens": row["output_tokens"],
+        "parts_usd": {
+            key: row[f"{key}_usd"]
+            for key in ("input", "cache_write", "cache_read", "output")
+            if row[f"{key}_usd"] is not None
+        },
+    }
 
 
 def _session(row: sqlite3.Row) -> SessionRow:

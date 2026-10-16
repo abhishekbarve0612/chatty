@@ -3,7 +3,8 @@
 import asyncio
 from collections.abc import AsyncIterator
 
-from chatty.providers.base import ProviderEvent, SpeakerRequest, Usage
+from chatty.pricing import UsagePart
+from chatty.providers.base import ProviderEvent, SpeakerRequest
 
 
 class FakeProvider:
@@ -20,12 +21,18 @@ class FakeProvider:
     async def stream(self, request: SpeakerRequest) -> AsyncIterator[ProviderEvent]:
         self.requests.append(request)
         reply = self._replies.pop(0) if self._replies else self._improvise(request)
+        # Rough token counts so the cost display has something to show; demo turns are free.
+        prompt = len(request.stable_system) + len(request.volatile_system)
+        prompt += sum(len(m.content) for m in request.messages)
+        start = UsagePart("fake", input_tokens=prompt // 4)
+        yield ProviderEvent("usage", usage=(start,))
         await self.release.wait()
         for i in range(0, len(reply), 6):
             if self._chunk_delay:
                 await asyncio.sleep(self._chunk_delay)
             yield ProviderEvent("text", reply[i : i + 6])
-        yield ProviderEvent("done", usage=Usage(input_tokens=None, output_tokens=None))
+        done = UsagePart("fake", input_tokens=start.input_tokens, output_tokens=len(reply) // 4)
+        yield ProviderEvent("done", usage=(done,))
 
     async def aclose(self) -> None:
         return None
