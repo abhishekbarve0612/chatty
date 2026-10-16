@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import logging
+import time
 import uuid
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
@@ -268,6 +269,7 @@ class Conversation:
         parser = MarkupParser()
         pieces: list[Piece] = []
         usage: tuple[UsagePart, ...] = ()
+        started = time.monotonic()
 
         def emit(new: list[Piece]) -> None:
             for piece in new:
@@ -291,13 +293,21 @@ class Conversation:
             )
             await self._store.touch_session(session_id, self._clock())
 
-        async def receipt() -> dict[str, Any]:
+        async def receipt(outcome: str, error_code: str | None = None) -> dict[str, Any]:
             """Every reply ends with what it cost and the updated running totals."""
-            cost = await self.spending.record(
-                "reply", usage, session_id=session_id, persona_id=persona_id, message_id=reply_id
+            recorded = await self.spending.record(
+                "reply",
+                usage,
+                outcome=outcome,
+                error_code=error_code,
+                duration_ms=round((time.monotonic() - started) * 1000),
+                effort=request.effort,
+                session_id=session_id,
+                persona_id=persona_id,
+                message_id=reply_id,
             )
             return {
-                "cost": cost.as_dict(),
+                "cost": {**recorded.cost.as_dict(), "call_id": recorded.id},
                 "spending": await self.spending.totals(session_id, persona_id),
             }
 
@@ -316,14 +326,14 @@ class Conversation:
                         message="That reply couldn't be completed.",
                         retryable=False,
                         discard=True,
-                        **await receipt(),
+                        **await receipt("declined", "declined"),
                     )
                     return
                 elif event.kind == "done":
                     usage = event.usage
                     emit(parser.close())
                     await save(interrupted=False)
-                    turn.put("completed", **await receipt())
+                    turn.put("completed", **await receipt("completed"))
                     return
             raise ProviderError("stream_ended", "The reply ended unexpectedly.", retryable=True)
         except asyncio.CancelledError:
@@ -331,7 +341,7 @@ class Conversation:
 
             async def wrap_up() -> dict[str, Any]:
                 await save(interrupted=True)
-                return await receipt()
+                return await receipt("stopped")
 
             turn.put("stopped", **await asyncio.shield(wrap_up()))
             raise
@@ -343,7 +353,7 @@ class Conversation:
                 code=exc.code,
                 message=exc.message,
                 retryable=exc.retryable,
-                **await receipt(),
+                **await receipt("error", exc.code),
             )
         except Exception:
             log.exception("reply generation failed")
@@ -354,7 +364,7 @@ class Conversation:
                 code="internal",
                 message="Something went wrong.",
                 retryable=True,
-                **await receipt(),
+                **await receipt("error", "internal"),
             )
         finally:
             turn.finished = True

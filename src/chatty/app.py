@@ -2,25 +2,68 @@
 
 import asyncio
 import contextlib
+import csv
+import io
 import json
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
-from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi import FastAPI, Query, Request
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from chatty.config import Settings
 from chatty.conversation import Conversation, TurnRejected
 from chatty.providers.base import Provider
-from chatty.store import Store
+from chatty.store import CallFilter, Store
 
 log = logging.getLogger(__name__)
 
 WEB_DIST = Path(__file__).resolve().parents[2] / "web" / "dist"
+
+
+_CSV_COLUMNS = (
+    "id",
+    "created_at",
+    "kind",
+    "kind_label",
+    "background",
+    "outcome",
+    "error_code",
+    "model",
+    "effort",
+    "duration_ms",
+    "persona_id",
+    "session_id",
+    "message_id",
+    "status",
+    "usd",
+    "uncached_usd",
+    "input_tokens",
+    "cache_write_tokens",
+    "cache_read_tokens",
+    "output_tokens",
+)
+
+
+def _aware(value: datetime | None, tz: ZoneInfo) -> datetime | None:
+    """Query times without an offset are read in the app's timezone."""
+    if value is None or value.tzinfo is not None:
+        return value
+    return value.replace(tzinfo=tz)
+
+
+def _calls_csv(rows: list[dict]) -> str:
+    out = io.StringIO()
+    writer = csv.DictWriter(out, fieldnames=_CSV_COLUMNS, extrasaction="ignore")
+    writer.writeheader()
+    writer.writerows(rows)
+    return out.getvalue()
 
 
 class TurnBody(BaseModel):
@@ -122,6 +165,117 @@ def create_app(
         conversation = conv(request)
         snap = await conversation.snapshot()
         return await conversation.spending.report(snap["session_id"], snap["persona_id"])
+
+    def usage_filter(
+        kind: str | None,
+        background: bool | None,
+        outcome: str | None,
+        model: str | None,
+        persona_id: str | None,
+        session_id: str | None,
+        since: datetime | None,
+        until: datetime | None,
+    ) -> CallFilter:
+        tz = ZoneInfo(settings.timezone)
+        return CallFilter(
+            kind=kind,
+            background=background,
+            outcome=outcome,
+            model=model,
+            persona_id=persona_id,
+            session_id=session_id,
+            since=_aware(since, tz),
+            until=_aware(until, tz),
+        )
+
+    @app.get("/api/usage/summary")
+    async def usage_summary(
+        request: Request,
+        since: datetime | None = None,
+        until: datetime | None = None,
+        days: int = Query(30, ge=1, le=366),
+    ) -> dict:
+        tz = ZoneInfo(settings.timezone)
+        return await conv(request).spending.summary(
+            since=_aware(since, tz), until=_aware(until, tz), days=days
+        )
+
+    @app.get("/api/usage/calls")
+    async def usage_calls(
+        request: Request,
+        limit: int = Query(50, ge=1, le=500),
+        before_id: int | None = None,
+        kind: str | None = None,
+        background: bool | None = None,
+        outcome: str | None = None,
+        model: str | None = None,
+        persona_id: str | None = None,
+        session_id: str | None = None,
+        since: datetime | None = None,
+        until: datetime | None = None,
+    ) -> dict:
+        filters = usage_filter(
+            kind, background, outcome, model, persona_id, session_id, since, until
+        )
+        return await conv(request).spending.calls(filters, limit=limit, before_id=before_id)
+
+    @app.get("/api/usage/calls.csv")
+    async def usage_calls_csv(
+        request: Request,
+        kind: str | None = None,
+        background: bool | None = None,
+        outcome: str | None = None,
+        model: str | None = None,
+        persona_id: str | None = None,
+        session_id: str | None = None,
+        since: datetime | None = None,
+        until: datetime | None = None,
+    ) -> Response:
+        filters = usage_filter(
+            kind, background, outcome, model, persona_id, session_id, since, until
+        )
+        spending = conv(request).spending
+        rows: list[dict] = []
+        before: int | None = None
+        while True:
+            page = await spending.calls(filters, limit=500, before_id=before)
+            rows += page["items"]
+            before = page["next_before_id"]
+            if before is None:
+                break
+        return Response(
+            _calls_csv(rows),
+            media_type="text/csv",
+            headers={"Content-Disposition": 'attachment; filename="chatty-llm-calls.csv"'},
+        )
+
+    @app.get("/api/usage/calls/{call_id}")
+    async def usage_call(call_id: int, request: Request) -> dict:
+        call = await conv(request).spending.call(call_id)
+        if call is None:
+            raise TurnRejected("not_found", "No call with that id.", 404)
+        return call
+
+    @app.get("/api/usage/stream")
+    async def usage_stream(request: Request) -> StreamingResponse:
+        spending = conv(request).spending
+
+        async def events() -> AsyncIterator[str]:
+            async with spending.subscribe() as queue:
+                yield f"event: overall\ndata: {json.dumps(await spending.overall())}\n\n"
+                while True:
+                    try:
+                        event = await asyncio.wait_for(queue.get(), timeout=15)
+                    except TimeoutError:
+                        yield ": keep-alive\n\n"
+                        continue
+                    yield f"event: call\ndata: {json.dumps(event)}\n\n"
+
+        return StreamingResponse(
+            events(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
 
     @app.post("/api/conversation/end")
     async def end_conversation(request: Request) -> dict:

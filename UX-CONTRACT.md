@@ -76,7 +76,7 @@ No table-selection, upload, date-picker, account, or payment capability is neede
 ## Cost transparency
 
 - Every model call is recorded in one server-side ledger (`spend` table, `src/chatty/spending.py`) with kind, model, input/cache-write/cache-read/output tokens, and estimated USD. Replies record kind `reply`; background jobs must record their own kind through `Spending.record`, so totals always include them. The ledger stores no message text and outlives transcripts.
-- Each reply's terminal event (`completed`, `stopped`, `error`) carries `cost` (that call) and `spending` (running totals: conversation, character, today, all time). `/api/state` returns per-message `cost` and current `spending`; `/api/spending` returns the full report.
+- Each reply's terminal event (`completed`, `stopped`, `error`) carries `cost` (that call) and `spending` (running totals: conversation, character, today, all time). `/api/state` returns per-message `cost` and current `spending`; `/api/spending` returns the conversation-focused report. The full call log, summaries and live feed are documented in [docs/api/usage.md](docs/api/usage.md).
 - Costs are estimates at dated list prices, never presented as a bill. A stopped reply whose output was not reported shows "≥" (a lower bound). A model without a known price shows tokens only. Demo replies show "Demo · free". Never show an unknown cost as $0.
 - Display is backend-owned (`cost_display`: `reply`, `total`, `off`). Hiding costs never stops recording them. The header tally opens the Spending sheet; per-reply stamps unfold a receipt below the reply.
 

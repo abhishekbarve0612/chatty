@@ -8,6 +8,7 @@ from chatty.app import create_app
 from chatty.conversation import Conversation, TurnRejected
 from chatty.providers.fake import FakeProvider
 from chatty.store import Store
+from helpers import PricedFake
 
 T0 = datetime(2026, 10, 15, 18, 0, tzinfo=UTC)
 
@@ -215,36 +216,6 @@ async def test_state_exposes_configured_frontend_limits(settings, store, clock):
         "session_gap_minutes": settings.session_gap_minutes,
         "max_retention_hours": settings.max_retention_hours,
     }
-
-
-class PricedFake(FakeProvider):
-    """Fake replies that report Haiku-priced usage, as a real provider would."""
-
-    name = "priced-fake"
-
-    async def stream(self, request):
-        from chatty.pricing import UsagePart
-        from chatty.providers.base import ProviderEvent
-
-        async for event in super().stream(request):
-            if event.kind == "usage":
-                yield ProviderEvent(
-                    "usage", usage=(UsagePart("claude-haiku-5-5", input_tokens=2_000),)
-                )
-            elif event.kind == "done":
-                yield ProviderEvent(
-                    "done",
-                    usage=(
-                        UsagePart(
-                            "claude-haiku-5-5",
-                            input_tokens=2_000,
-                            cache_read_tokens=1_000,
-                            output_tokens=100,
-                        ),
-                    ),
-                )
-            else:
-                yield event
 
 
 async def test_every_reply_ends_with_a_receipt_and_running_totals(settings, store, clock):

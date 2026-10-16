@@ -71,6 +71,78 @@ CREATE INDEX IF NOT EXISTS spend_by_session ON spend(session_id);
 CREATE INDEX IF NOT EXISTS spend_by_message ON spend(message_id);
 """
 
+# Columns added to the call log after it first shipped; added in place on older databases.
+_SPEND_COLUMNS = {
+    "background": "INTEGER NOT NULL DEFAULT 0",
+    "outcome": "TEXT NOT NULL DEFAULT 'unrecorded'",
+    "error_code": "TEXT",
+    "duration_ms": "INTEGER",
+    "effort": "TEXT",
+}
+_SPEND_INDEXES = """
+CREATE INDEX IF NOT EXISTS spend_by_time ON spend(created_at);
+CREATE INDEX IF NOT EXISTS spend_by_kind ON spend(kind, created_at);
+"""
+
+# Allowed group-by keys for call totals, mapped to their SQL expressions.
+GROUPABLE = {
+    "kind": "kind",
+    "background": "background",
+    "outcome": "outcome",
+    "model": "model",
+    "persona_id": "persona_id",
+    "session_id": "session_id",
+    "day": None,  # local calendar date; see call_totals(day_offset_minutes=...)
+}
+
+
+@dataclass(frozen=True)
+class CallEntry:
+    """One LLM request, as the call log stores it. Never holds prompt or reply text."""
+
+    kind: str
+    background: bool
+    outcome: str  # completed | stopped | error | declined
+    cost: Cost
+    created_at: datetime
+    duration_ms: int | None = None
+    effort: str | None = None
+    error_code: str | None = None
+    session_id: str | None = None
+    persona_id: str | None = None
+    message_id: int | None = None
+
+
+@dataclass(frozen=True)
+class CallFilter:
+    kind: str | None = None
+    background: bool | None = None
+    outcome: str | None = None
+    model: str | None = None
+    persona_id: str | None = None
+    session_id: str | None = None
+    since: datetime | None = None
+    until: datetime | None = None
+
+    def sql(self) -> tuple[str, tuple]:
+        clauses: list[str] = []
+        params: list = []
+        for column in ("kind", "outcome", "model", "persona_id", "session_id"):
+            value = getattr(self, column)
+            if value is not None:
+                clauses.append(f"{column} = ?")
+                params.append(value)
+        if self.background is not None:
+            clauses.append("background = ?")
+            params.append(int(self.background))
+        if self.since is not None:
+            clauses.append("created_at >= ?")
+            params.append(_ts(self.since))
+        if self.until is not None:
+            clauses.append("created_at < ?")
+            params.append(_ts(self.until))
+        return (" AND ".join(clauses) or "1 = 1"), tuple(params)
+
 
 def _ts(value: datetime) -> str:
     return value.astimezone(UTC).isoformat()
@@ -111,7 +183,16 @@ class Store:
         self._conn.execute("PRAGMA foreign_keys = ON")
         self._conn.execute("PRAGMA journal_mode = WAL")
         self._conn.executescript(_SCHEMA)
+        self._migrate()
         self._lock = threading.Lock()
+
+    def _migrate(self) -> None:
+        existing = {row["name"] for row in self._conn.execute("PRAGMA table_info(spend)")}
+        for column, definition in _SPEND_COLUMNS.items():
+            if column not in existing:
+                self._conn.execute(f"ALTER TABLE spend ADD COLUMN {column} {definition}")
+        self._conn.executescript(_SPEND_INDEXES)
+        self._conn.commit()
 
     def close(self) -> None:
         with self._lock:
@@ -288,30 +369,29 @@ class Store:
 
         await self._run(q)
 
-    # spend
+    # LLM call log
 
-    async def record_spend(
-        self,
-        kind: str,
-        cost: Cost,
-        now: datetime,
-        *,
-        session_id: str | None = None,
-        persona_id: str | None = None,
-        message_id: int | None = None,
-    ) -> None:
-        await self._run(
-            lambda: self._conn.execute(
-                "INSERT INTO spend(kind, created_at, session_id, persona_id, message_id, model, "
-                "status, usd, uncached_usd, input_tokens, cache_write_tokens, cache_read_tokens, "
+    async def record_call(self, entry: CallEntry) -> int:
+        cost = entry.cost
+
+        def q():
+            cur = self._conn.execute(
+                "INSERT INTO spend(kind, background, outcome, error_code, created_at, "
+                "duration_ms, effort, session_id, persona_id, message_id, model, status, usd, "
+                "uncached_usd, input_tokens, cache_write_tokens, cache_read_tokens, "
                 "output_tokens, input_usd, cache_write_usd, cache_read_usd, output_usd) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
-                    kind,
-                    _ts(now),
-                    session_id,
-                    persona_id,
-                    message_id,
+                    entry.kind,
+                    int(entry.background),
+                    entry.outcome,
+                    entry.error_code,
+                    _ts(entry.created_at),
+                    entry.duration_ms,
+                    entry.effort,
+                    entry.session_id,
+                    entry.persona_id,
+                    entry.message_id,
                     cost.model,
                     cost.status,
                     cost.usd,
@@ -326,7 +406,32 @@ class Store:
                     cost.parts_usd.get("output"),
                 ),
             )
-        )
+            return cur.lastrowid
+
+        return await self._run(q)
+
+    async def get_call(self, call_id: int) -> dict | None:
+        def q():
+            return self._conn.execute("SELECT * FROM spend WHERE id = ?", (call_id,)).fetchone()
+
+        row = await self._run(q)
+        return _call_dict(row) if row else None
+
+    async def list_calls(
+        self, filters: CallFilter, *, limit: int, before_id: int | None = None
+    ) -> list[dict]:
+        """Newest first. Page with before_id = the last id of the previous page."""
+        where, params = filters.sql()
+        if before_id is not None:
+            where += " AND id < ?"
+            params += (before_id,)
+
+        def q():
+            return self._conn.execute(
+                f"SELECT * FROM spend WHERE {where} ORDER BY id DESC LIMIT ?", (*params, limit)
+            ).fetchall()
+
+        return [_call_dict(r) for r in await self._run(q)]
 
     async def message_costs(self, session_id: str) -> dict[int, dict]:
         def q():
@@ -335,7 +440,7 @@ class Store:
                 (session_id,),
             ).fetchall()
 
-        return {r["message_id"]: _spend_dict(r) for r in await self._run(q)}
+        return {r["message_id"]: _call_dict(r) for r in await self._run(q)}
 
     async def spend_rows(self, session_id: str) -> list[dict]:
         def q():
@@ -343,41 +448,44 @@ class Store:
                 "SELECT * FROM spend WHERE session_id = ? ORDER BY id", (session_id,)
             ).fetchall()
 
-        return [_spend_dict(r) for r in await self._run(q)]
+        return [_call_dict(r) for r in await self._run(q)]
 
-    async def spend_totals(
-        self, *, where: str = "1 = 1", params: tuple = (), group_by: str | None = None
+    async def call_totals(
+        self,
+        filters: CallFilter | None = None,
+        *,
+        group_by: str | None = None,
+        day_offset_minutes: int = 0,
     ) -> list[dict]:
-        """Sum spend. `where` and `group_by` are fixed SQL fragments from this codebase."""
-        group = f", {group_by} AS key" if group_by else ", NULL AS key"
+        """Aggregate the call log, optionally grouped by one of GROUPABLE."""
+        where, params = (filters or CallFilter()).sql()
+        if group_by is not None and group_by not in GROUPABLE:
+            raise ValueError(f"cannot group by {group_by!r}")
+        if group_by == "day":
+            key = f"substr(datetime(created_at, '{int(day_offset_minutes):+d} minutes'), 1, 10)"
+        else:
+            key = GROUPABLE[group_by] if group_by else "NULL"
         sql = (
-            "SELECT COUNT(*) AS calls, COALESCE(SUM(usd), 0) AS usd, "
+            f"SELECT {key} AS key, COUNT(*) AS calls, COALESCE(SUM(usd), 0) AS usd, "
             "COALESCE(SUM(uncached_usd), 0) AS uncached_usd, "
             "SUM(CASE WHEN status IN ('partial', 'unknown', 'unpriced') THEN 1 ELSE 0 END) "
-            "AS incomplete, SUM(input_tokens) AS input_tokens, "
-            "SUM(cache_write_tokens) AS cache_write_tokens, "
-            "SUM(cache_read_tokens) AS cache_read_tokens, "
-            f"COALESCE(SUM(output_tokens), 0) AS output_tokens{group} FROM spend WHERE {where}"
+            "AS incomplete, "
+            "SUM(CASE WHEN outcome = 'completed' THEN 1 ELSE 0 END) AS completed, "
+            "SUM(CASE WHEN outcome = 'stopped' THEN 1 ELSE 0 END) AS stopped, "
+            "SUM(CASE WHEN outcome IN ('error', 'declined') THEN 1 ELSE 0 END) AS failed, "
+            "COALESCE(SUM(input_tokens), 0) AS input_tokens, "
+            "COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens, "
+            "COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens, "
+            "COALESCE(SUM(output_tokens), 0) AS output_tokens, "
+            "AVG(duration_ms) AS avg_duration_ms, "
+            "MIN(created_at) AS first_at, MAX(created_at) AS last_at "
+            f"FROM spend WHERE {where}"
         )
         if group_by:
-            sql += f" GROUP BY {group_by}"
+            sql += f" GROUP BY key ORDER BY {'key' if group_by == 'day' else 'usd DESC'}"
 
         rows = await self._run(lambda: self._conn.execute(sql, params).fetchall())
-        return [
-            {
-                "key": r["key"],
-                "calls": r["calls"],
-                "usd": round(r["usd"], 8),
-                "uncached_usd": round(r["uncached_usd"], 8),
-                "incomplete": r["incomplete"] or 0,
-                "input_tokens": r["input_tokens"] or 0,
-                "cache_write_tokens": r["cache_write_tokens"] or 0,
-                "cache_read_tokens": r["cache_read_tokens"] or 0,
-                "output_tokens": r["output_tokens"] or 0,
-            }
-            for r in rows
-            if r["calls"]
-        ]
+        return [_totals_dict(r) for r in rows if r["calls"]]
 
     async def messages(self, session_id: str) -> list[MessageRow]:
         def q():
@@ -388,9 +496,17 @@ class Store:
         return [_message(r) for r in await self._run(q)]
 
 
-def _spend_dict(row: sqlite3.Row) -> dict:
+def _call_dict(row: sqlite3.Row) -> dict:
     return {
+        "id": row["id"],
         "kind": row["kind"],
+        "background": bool(row["background"]),
+        "outcome": row["outcome"],
+        "error_code": row["error_code"],
+        "duration_ms": row["duration_ms"],
+        "effort": row["effort"],
+        "session_id": row["session_id"],
+        "persona_id": row["persona_id"],
         "created_at": row["created_at"],
         "message_id": row["message_id"],
         "model": row["model"],
@@ -406,6 +522,29 @@ def _spend_dict(row: sqlite3.Row) -> dict:
             for key in ("input", "cache_write", "cache_read", "output")
             if row[f"{key}_usd"] is not None
         },
+    }
+
+
+def _totals_dict(row: sqlite3.Row) -> dict:
+    avg = row["avg_duration_ms"]
+    return {
+        "key": row["key"],
+        "calls": row["calls"],
+        "usd": round(row["usd"], 8),
+        "uncached_usd": round(row["uncached_usd"], 8),
+        "saved_usd": round(max(0.0, row["uncached_usd"] - row["usd"]), 8),
+        "avg_usd": round(row["usd"] / row["calls"], 8),
+        "incomplete": row["incomplete"] or 0,
+        "completed": row["completed"] or 0,
+        "stopped": row["stopped"] or 0,
+        "failed": row["failed"] or 0,
+        "input_tokens": row["input_tokens"],
+        "cache_write_tokens": row["cache_write_tokens"],
+        "cache_read_tokens": row["cache_read_tokens"],
+        "output_tokens": row["output_tokens"],
+        "avg_duration_ms": round(avg) if avg is not None else None,
+        "first_at": row["first_at"],
+        "last_at": row["last_at"],
     }
 
 
