@@ -10,15 +10,16 @@ This is the **Phase 0 "vibe" prototype**: the conversation itself, with no long-
 - **Emoji reactions.** "ok gn" can get a 🌙 on your message instead of a reply.
 - **Folded character asides.** A fictional cue can appear as *A little aside*. Unfold it inline, or choose *Hidden* in Preferences. How often it pauses depends on the personality.
 - **A shared notebook UI.** Portraits, paper notes, a conversation margin, and sticker reactions. Phone-sized screens use character and preference sheets. Reading older messages pauses auto-follow and offers *Jump to latest*.
-- **Three characters:**
-  - Mira: warm, easygoing.
-  - Jules: dry wit.
-  - Sam: thoughtful, candid, pauses most.
+- **Four fictional characters**, interpreted for casual chat with original dialogue:
+  - Shin-chan: impulsive, imaginative; pauses for trouble, temptation, or genuine hurt.
+  - Chung Myung: blunt and loyal; steps back for strategy and responsibility.
+  - Frieren: quiet and curious; reflects when small details gain emotional meaning.
+  - Maomao: practical and observant; hesitates when evidence or consequences matter.
 - **Interruptions.** Sending a new message cuts off the current reply. Separate *Stop* flushes already received events and keeps the server's partial reply; generated text may briefly catch up with the screen.
 - **Conversations that fade by depth.** A conversation ends after 30 quiet minutes. How long its transcript is kept afterwards depends on how deep it was: about 3 hours for a quick hello, 24 hours for a longer chat, up to 72 hours for a long heartfelt talk. Within that window, the next conversation knows roughly how the last one ended.
 - **Survives refresh and restart.** The current conversation is stored locally in SQLite.
 - **Time awareness.** The character knows the time of day for you and how long it has been since you last talked.
-- **A log of every LLM request, with cost.** Every model call, whether a direct reply or background work, is recorded with its kind, outcome, duration, tokens and estimated cost (never message text). Summaries split direct messages from background jobs, with totals by kind, outcome, model, character and day, plus a paged log, CSV export and a live feed. Every reply also ends with what it cost and the running totals. See the [usage API](docs/api/usage.md).
+- **Spending you can follow.** Three live totals show this conversation, the current character's lifetime usage, and the whole app. Each reply has an expandable cost receipt. Open any total to inspect replies and background tasks, filter by work type or model, load older calls, or export the filtered ledger as CSV. Estimates distinguish missing usage from zero charges; demo mode preserves earlier paid history. The ledger stores usage metadata, never message text. See the [usage API](docs/api/usage.md).
 - **"On my mind" notes.** You can seed these by hand to try memory callbacks before automatic memory exists (see below).
 
 ## Run it
@@ -84,6 +85,6 @@ npm --prefix web run typecheck
 | `src/chatty/markup.py` | Streaming parser for `<pause>`, `<split>`, and `<react>` |
 | `src/chatty/rhythm.py` | Cheap per-turn hints: delicate moments, question streaks, closers, pause budget |
 | `src/chatty/retention.py` | Depth-based transcript retention |
-| `src/chatty/personas.py` | The three built-in characters |
+| `src/chatty/personas.py` | The four character sheets, pause motives and recall styles |
 | `src/chatty/providers/` | Claude speaker (Anthropic SDK) and the offline fake |
 | `web/src/` | React client: SSE parsing, reply pacing, chat UI |

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ApiError, type AppState, type Cost, type Health, type SettingsPatch, type SpendingTotals, endConversation, getHealth, getState, stopTurn, streamTurn, updateSettings } from "./api";
+import { ApiError, EMPTY_SPEND_TOTAL, type AppState, type Cost, type Health, type SettingsPatch, type SpendingTotals, endConversation, getHealth, getState, stopTurn, streamTurn, updateSettings } from "./api";
 import { applyEvent, fromStored, replyItem, userItem, type ChatItem } from "./chat";
 import { ReplyPlayer } from "./player";
 
@@ -52,6 +52,7 @@ export function useConversation() {
       const [nextState, nextHealth] = await Promise.all([getState(), getHealth()]);
       if (!mounted.current || version !== loadingVersion.current) return;
       setState(nextState); setHealth(nextHealth); setItems(fromStored(nextState.messages)); setSpending(nextState.spending ?? null);
+      setLastCost(null);
       setNotice(null);
     } catch {
       if (mounted.current && version === loadingVersion.current) setNotice({ message: "Can't reach Chatty. Check that the server is running, then reconnect.", reconnect: true });
@@ -88,7 +89,7 @@ export function useConversation() {
     turn.player = new ReplyPlayer(
       (event) => {
         if (!mounted.current) return;
-        if ((event.type === "completed" || event.type === "stopped" || event.type === "error") && event.spending) {
+        if (active.current === turn && renderingVersion === contentVersion.current && (event.type === "completed" || event.type === "stopped" || event.type === "error") && event.spending) {
           setSpending(event.spending);
           if (event.cost) setLastCost({ cost: event.cost, at: Date.now() });
         }
@@ -106,6 +107,8 @@ export function useConversation() {
           turn.turnId = event.turn_id; turn.accepted = true;
           if (state.session_id !== event.session_id) {
             setItems((previous) => previous.filter((item) => item.key === userKey || item.key === replyKey));
+            setSpending((previous) => previous ? { ...previous, conversation: { ...EMPTY_SPEND_TOTAL } } : previous);
+            setLastCost(null);
           }
           setState((previous) => previous ? { ...previous, session_id: event.session_id } : previous);
           setDraft((previous) => previous === text ? "" : previous);
@@ -164,7 +167,7 @@ export function useConversation() {
         contentVersion.current++;
         setItems(fromStored(next.messages));
       }
-      if (patch.persona_id) setDraft("");
+      if (patch.persona_id) { setDraft(""); setLastCost(null); }
       setAnnouncement("Preference saved."); return true;
     } catch (error) {
       if (mounted.current) setNotice({ message: error instanceof ApiError ? error.message : "Couldn't confirm that preference. Reconnect to check the saved setting.", reconnect: !(error instanceof ApiError) });
@@ -181,6 +184,7 @@ export function useConversation() {
       if (!mounted.current) return false;
       contentVersion.current++;
       setState(next); setSpending(next.spending ?? null); setItems(fromStored(next.messages)); setDraft("");
+      setLastCost(null);
       setAnnouncement("A new conversation is ready."); return true;
     } catch (error) {
       if (mounted.current) setNotice({ message: error instanceof ApiError ? error.message : "Couldn't confirm the new conversation. Reconnect to check its state.", reconnect: true });

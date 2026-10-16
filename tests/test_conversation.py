@@ -159,8 +159,8 @@ async def test_http_stream_and_settings(settings):
     async with app.router.lifespan_context(app):
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-            r = await client.patch("/api/settings", json={"persona_id": "jules"})
-            assert r.json()["persona_id"] == "jules"
+            r = await client.patch("/api/settings", json={"persona_id": "maomao"})
+            assert r.json()["persona_id"] == "maomao"
             r = await client.patch("/api/settings", json={"thoughts_display": "loud"})
             assert r.status_code == 422
 
@@ -175,27 +175,27 @@ async def test_http_stream_and_settings(settings):
 async def test_switching_persona_ends_session_and_does_not_share_previous_tail(
     settings, store, clock
 ):
-    provider = FakeProvider(["Mira-only answer", "Jules-only answer"], chunk_delay=0)
+    provider = FakeProvider(["Shin-chan-only answer", "Maomao-only answer"], chunk_delay=0)
     conv = Conversation(settings, store, provider, clock=clock)
     await collect(await conv.start_turn("private bakery discussion"))
     old_session = (await conv.snapshot())["session_id"]
 
-    await conv.update_settings(persona_id="jules")
+    await conv.update_settings(persona_id="maomao")
     switched = await conv.snapshot()
     assert switched["messages"] == []
     assert switched["session_id"] is None
     assert (await store.get_session(old_session)).ended_at is not None
 
-    await collect(await conv.start_turn("hello Jules"))
+    await collect(await conv.start_turn("hello Maomao"))
     assert "private bakery discussion" not in provider.requests[-1].volatile_system
-    assert "Mira-only answer" not in provider.requests[-1].volatile_system
+    assert "Shin-chan-only answer" not in provider.requests[-1].volatile_system
 
 
 async def test_same_persona_or_display_change_keeps_conversation(settings, store, clock):
     conv = Conversation(settings, store, FakeProvider(["hello"], chunk_delay=0), clock=clock)
     await collect(await conv.start_turn("hi"))
     old_session = (await conv.snapshot())["session_id"]
-    await conv.update_settings(persona_id="mira", thoughts_display="hidden")
+    await conv.update_settings(persona_id="shinchan", thoughts_display="hidden")
     snap = await conv.snapshot()
     assert snap["session_id"] == old_session
     assert len(snap["messages"]) == 2
@@ -204,8 +204,8 @@ async def test_same_persona_or_display_change_keeps_conversation(settings, store
 async def test_invalid_settings_patch_makes_no_partial_change(settings, store, clock):
     conv = Conversation(settings, store, FakeProvider(chunk_delay=0), clock=clock)
     with pytest.raises(TurnRejected):
-        await conv.update_settings(persona_id="jules", thoughts_display="invalid")
-    assert (await conv.persona()).id == "mira"
+        await conv.update_settings(persona_id="maomao", thoughts_display="invalid")
+    assert (await conv.persona()).id == "shinchan"
 
 
 async def test_state_exposes_configured_frontend_limits(settings, store, clock):
@@ -263,9 +263,9 @@ async def test_totals_outlive_forgotten_transcripts(settings, store, clock):
     await conv.sweep()
     assert (await conv.snapshot())["messages"] == []
 
-    report = await conv.spending.report(None, "mira")
+    report = await conv.spending.report(None, "shinchan")
     assert report["totals"]["all_time"]["calls"] == 1
-    assert report["by_character"][0]["label"] == "Mira"
+    assert report["by_character"][0]["label"] == "Shin-chan"
     assert report["by_kind"][0]["label"] == "Replies"
 
 

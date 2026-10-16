@@ -1,108 +1,143 @@
-import { useEffect, useState } from "react";
-import { type SpendCall, type SpendTotal, type SpendingReport, type SpendingTotals, getSpending } from "../api";
-import { costLabel, promptTokens, tokens, totalLabel, usd } from "./format";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { EMPTY_SPEND_TOTAL, getUsageCalls, usageUrl, type PersonaSummary, type SpendingTotals, type UsageCall, type UsageFilters } from "../api";
+import { Avatar } from "../ui/Avatar";
+import { Button } from "../ui/Button";
+import { Icon } from "../ui/Icon";
+import { CostReceipt } from "./CostReceipt";
+import { costLabel, latestTotal, promptTokens, tokens, totalLabel, usd } from "./format";
+import type { SpendScope, useUsage } from "./useUsage";
 
-const dateFormat = new Intl.DateTimeFormat(undefined, { month: "long", day: "numeric", year: "numeric" });
-const timeFormat = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+const empty = EMPTY_SPEND_TOTAL;
+const callCount = (count: number) => `${tokens(count)} ${count === 1 ? "call" : "calls"}`;
+type Page = { key: string; items: UsageCall[]; next: number | null };
 
-/** Everything spent, live: this page, today, this character, all time, and by kind. */
-export function SpendingSheet({ spending, personaName }: { spending: SpendingTotals | null; personaName: string }) {
-  const [report, setReport] = useState<SpendingReport | null>(null);
+export function SpendingSheet({ spending, personaName, personaId, personas, sessionId, initialScope = "conversation", usage }: {
+  spending: SpendingTotals | null;
+  personaName: string;
+  personaId: string;
+  personas: PersonaSummary[];
+  sessionId: string | null;
+  initialScope?: SpendScope;
+  usage: ReturnType<typeof useUsage>;
+}) {
+  const [scope, setScope] = useState<SpendScope>(initialScope);
+  const [character, setCharacter] = useState(personaId);
+  const [work, setWork] = useState("all");
+  const [model, setModel] = useState("");
+  const [page, setPage] = useState<Page | null>(null);
+  const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [loadedOlder, setLoadedOlder] = useState(false);
+  const version = useRef(0);
+  const request = useRef<AbortController | null>(null);
+  const attemptedCursor = useRef<number | null | undefined>(undefined);
+  const preservingOlder = useRef(false);
+  const mounted = useRef(true);
+  const report = usage.summary;
+  const demo = report?.demo ?? spending?.demo ?? false;
+  const characters = [
+    ...personas.map((entry) => ({ ...entry, earlier: false })),
+    ...(report?.by_character.flatMap((row) => row.key && !personas.some((entry) => entry.id === row.key)
+      ? [{ id: row.key, name: row.label ?? row.key, tagline: "Earlier character", earlier: true }] : []) ?? []),
+  ];
+  const name = characters.find((entry) => entry.id === character)?.name ?? personaName;
+  const reportedCharacter = report?.by_character.find((row) => row.key === character) ?? (report ? empty : undefined);
+  const characterTotal = character === personaId ? latestTotal(spending?.character, reportedCharacter) : reportedCharacter;
+  const selected = scope === "conversation" ? spending?.conversation : scope === "app" ? latestTotal(spending?.all_time, report?.overall) : characterTotal;
+  const title = scope === "conversation" ? "This conversation" : scope === "app" ? "The whole app" : `Time with ${name}`;
+  const scopeEmpty = scope === "conversation" && !sessionId;
+  const filters = useMemo<UsageFilters>(() => ({
+    ...(scope === "conversation" && sessionId ? { session_id: sessionId } : {}),
+    ...(scope === "character" ? { persona_id: character } : {}),
+    ...(work !== "all" ? { background: work === "background" } : {}),
+    ...(model ? { model } : {}),
+  }), [scope, sessionId, character, work, model]);
+  const queryKey = JSON.stringify([scopeEmpty, filters]);
+  const visible = page?.key === queryKey ? page.items : [];
+
+  const load = useCallback(async (before?: number | null) => {
+    const current = ++version.current;
+    attemptedCursor.current = before;
+    if (before != null) { preservingOlder.current = true; setLoadedOlder(true); }
+    request.current?.abort();
+    if (scopeEmpty) { setPage({ key: queryKey, items: [], next: null }); setLoading(false); setFailed(false); return; }
+    const controller = new AbortController(); request.current = controller;
+    setLoading(true); setFailed(false);
+    try {
+      const next = await getUsageCalls(filters, before, controller.signal);
+      if (mounted.current && current === version.current) {
+        setPage((previous) => ({ key: queryKey, items: before && previous?.key === queryKey ? [...previous.items, ...next.items.filter((item) => !previous.items.some((old) => old.id === item.id))] : next.items, next: next.next_before_id }));
+        if (before) setLoadedOlder(true);
+      }
+    } catch {
+      if (mounted.current && current === version.current && !controller.signal.aborted) setFailed(true);
+    } finally { if (mounted.current && current === version.current) setLoading(false); }
+  }, [filters, queryKey, scopeEmpty]);
 
   useEffect(() => {
-    let alive = true;
-    const refresh = () => getSpending().then((next) => { if (alive) { setReport(next); setFailed(false); } }).catch(() => { if (alive) setFailed(true); });
-    void refresh();
-    // Background work can spend while the sheet is open, so keep it current.
-    const timer = setInterval(refresh, 10_000);
-    return () => { alive = false; clearInterval(timer); };
-  }, [spending]);
+    mounted.current = true;
+    return () => { mounted.current = false; version.current++; request.current?.abort(); };
+  }, []);
+  useEffect(() => { preservingOlder.current = false; setLoadedOlder(false); setNewActivity(false); void load(); }, [load]);
+  const priorRevision = useRef(usage.revision);
+  const [newActivity, setNewActivity] = useState(false);
+  useEffect(() => {
+    if (usage.revision === priorRevision.current) return;
+    priorRevision.current = usage.revision;
+    if (preservingOlder.current || loadedOlder) setNewActivity(true);
+    else void load();
+  }, [usage.revision, loadedOlder, load]);
 
-  const totals = report?.totals ?? spending;
-  const demo = !!totals?.demo;
-  if (!totals) return <p className="panel-intro">Loading spending…</p>;
-  const conversation = totals.conversation;
-  const saved = totals.all_time.uncached_usd - totals.all_time.usd;
-
-  return <div className="spending">
-    {failed && <p className="spend-footnote message-error" role="alert">Couldn't refresh spending. Showing the last known totals.</p>}
-    {demo && <p className="panel-intro">You're on demo replies, so nothing is billed. Token counts are rough estimates.</p>}
-
-    <section className="spend-hero" aria-label="This conversation">
-      <span className="eyebrow">THIS CONVERSATION</span>
-      <span className="spend-hero-value">{totalLabel(conversation, demo)}</span>
-      <span className="spend-hero-meta">{conversation.calls ? `${conversation.calls} ${conversation.calls === 1 ? "model call" : "model calls"} · ${tokens(promptTokens(conversation))} prompt · ${tokens(conversation.output_tokens)} reply tokens` : "Nothing spent yet on this page."}</span>
-    </section>
-
-    <div className="spend-tiles">
-      <Tile label="Today" total={totals.today} demo={demo} />
-      <Tile label={`With ${personaName}`} total={totals.character} demo={demo} />
-      <Tile label="All time" total={totals.all_time} demo={demo} />
+  return <div className="spending spending-notebook">
+    <div className="spend-sheet-intro"><span className={`spend-live ${usage.connection === "live" && !usage.failed ? "is-live" : ""}`}><span aria-hidden="true" />{usage.failed ? "Totals need a refresh" : usage.connection === "live" ? "Updates as you talk" : usage.connection === "reconnecting" ? "Live updates paused" : usage.connection === "unavailable" ? "Updates on refresh" : "Connecting to usage"}</span><span>Estimated USD</span></div>
+    {(usage.failed || usage.connection === "reconnecting") && <div className="spend-refresh-notice"><p>Showing the last known totals. Live updates will resume when connected.</p><Button type="button" onClick={() => void usage.refresh()} busy={usage.loading}>Refresh totals</Button></div>}
+    <div className="spend-scope" role="group" aria-label="Spending scope">
+      {([{ value: "conversation", label: "This conversation" }, { value: "character", label: `With ${name}` }, { value: "app", label: "All time" }] as const).map((entry) => <button type="button" key={entry.value} aria-pressed={scope === entry.value} onClick={() => { setScope(entry.value); setNewActivity(false); }} className={scope === entry.value ? "is-selected" : ""}>{entry.label}</button>)}
     </div>
+    <section className="spend-ledger-hero" aria-label={title}>
+      <span className="eyebrow">{title}</span><strong className="spend-hero-value">{totalLabel(selected, demo)}</strong>
+      <p>{scope === "conversation" ? "Since this conversation began" : scope === "character" ? "Across every conversation with this character" : "Every recorded reply and background task"}<span> · {selected ? `${tokens(selected.calls)} ${selected.calls === 1 ? "call" : "calls"}` : "Loading totals"}</span></p>
+      {selected?.incomplete ? <p className="spend-incomplete">{selected.incomplete} {selected.incomplete === 1 ? "call has" : "calls have"} incomplete pricing. The known amount is a lower bound.</p> : null}
+    </section>
+    {demo && <p className="spend-demo-note"><Icon name="leaf" size={17} />Demo replies aren't billed. Any earlier paid usage remains in these totals.</p>}
 
-    {report && report.conversation_calls.length > 0 && <ReplyStrip calls={report.conversation_calls} />}
+    {scope === "character" && <label className="spend-character-select">Character<select value={character} onChange={(event) => setCharacter(event.target.value)}>{characters.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}{entry.earlier ? " (earlier)" : ""}</option>)}</select></label>}
+    {scope === "app" && <>
+      <section className="spend-work-split" aria-label="Where spending goes">
+        <div><span><i className="spend-key" />Direct replies</span><strong>{totalLabel(report?.foreground, demo)}</strong><small>{report ? callCount(report.foreground.calls) : "Loading…"}</small></div>
+        <div><span><i className="spend-key background-key" />Background work</span><strong>{totalLabel(report?.background, demo)}</strong><small>{report ? callCount(report.background.calls) : "Loading…"}</small></div>
+        {report && report.overall.usd > 0 && <div className="spend-proportion" aria-label="Share of known spending"><span style={{ width: `${Math.max(0, Math.min(100, report.foreground.usd / report.overall.usd * 100))}%` }} /></div>}
+      </section>
+      <section className="spend-characters" aria-label="Spending by character"><h3>Across characters</h3>{characters.map((entry) => {
+        const amount = report?.by_character.find((row) => row.key === entry.id) ?? (report ? empty : undefined);
+        return <button type="button" key={entry.id} aria-label={`Spending with ${entry.name}`} onClick={() => { setCharacter(entry.id); setScope("character"); }}><Avatar id={entry.id} name={entry.name} size="small" /><span>{entry.name}<small>{entry.earlier ? "Earlier character · " : ""}{amount ? callCount(amount.calls) : "Loading…"}</small></span><strong>{totalLabel(amount, demo)}</strong><Icon name="chevron" size={14} /></button>;
+      })}</section>
+    </>}
 
-    {conversation.calls > 0 && <section className="preference-section spend-section">
-      <h3>Where this page's tokens went</h3>
-      <dl className="spend-dl">
-        <div><dt>Remembered context (cache reads)</dt><dd>{tokens(conversation.cache_read_tokens)}</dd></div>
-        <div><dt>Newly cached</dt><dd>{tokens(conversation.cache_write_tokens)}</dd></div>
-        <div><dt>New prompt</dt><dd>{tokens(conversation.input_tokens)}</dd></div>
-        <div><dt>Replies, including thinking</dt><dd>{tokens(conversation.output_tokens)}</dd></div>
-      </dl>
-    </section>}
-
-    {report && <section className="preference-section spend-section">
-      <h3>By character</h3>
-      <Breakdown rows={report.by_character} demo={demo} empty="No replies yet." />
-    </section>}
-
-    {report && <section className="preference-section spend-section">
-      <h3>By kind of work</h3>
-      <Breakdown rows={report.by_kind} demo={demo} empty="No model calls yet." />
-      {!report.by_kind.some((row) => row.key !== "reply") && <p className="spend-footnote">Background work, like memory consolidation, will be listed here once it exists. Every model call the app makes is recorded.</p>}
-    </section>}
-
-    {!demo && saved > 0.000001 && <p className="spend-saved">Prompt caching has saved about {usd(saved)} so far.</p>}
-
-    <p className="spend-footnote">
-      Each message re-sends the conversation so far, so replies usually cost a little more as a page grows. The first reply also pays once to cache the character's notes, which later replies read back cheaply. Costs are estimated at Anthropic list prices{report ? <> as of {dateFormat.format(new Date(`${report.prices.as_of}T12:00:00`))} (<a href={report.prices.source} target="_blank" rel="noreferrer">pricing</a>)</> : null}; your actual bill can differ. Totals keep counting after transcripts fade, but never store message text.
-    </p>
+    <section className="spend-call-section" aria-label="Recorded calls">
+      <div className="spend-section-heading"><h3>Call receipts</h3>{!scopeEmpty && <a className="spend-export" href={usageUrl(filters, true)} download>Export CSV</a>}</div>
+      <p className="spend-ledger-caption">Replies and background tasks · {report?.timezone ?? "local time"}. Filters affect receipts, not totals.</p>
+      <div className="spend-filters"><label>Work type<select aria-label="Work type" value={work} onChange={(event) => setWork(event.target.value)}><option value="all">All work</option><option value="foreground">Direct replies</option><option value="background">Background work</option></select></label><label>Model<select aria-label="Model" value={model} onChange={(event) => setModel(event.target.value)}><option value="">All models</option>{report?.by_model.filter((row) => row.key).map((row) => <option value={row.key!} key={row.key}>{row.key}</option>)}</select></label></div>
+      {newActivity && <Button type="button" variant="outline" className="spend-new-activity" onClick={() => { setNewActivity(false); preservingOlder.current = false; setLoadedOlder(false); void load(); }}>New activity · Refresh calls</Button>}
+      {failed && <div className="spend-refresh-notice" role="alert"><p>Couldn't load calls. Your totals and the last loaded receipts are still here.</p><Button type="button" onClick={() => void load(attemptedCursor.current)}>Try again</Button></div>}
+      <div className="spend-call-list" aria-busy={loading}>
+        {visible.map((call) => <CallRow key={call.id} call={call} timezone={report?.timezone} />)}
+        {!visible.length && !loading && !failed && <div className="spend-empty"><Icon name="aside" size={25} /><p>{scopeEmpty ? "Your next reply will start this conversation's receipt." : "No calls match this view yet."}</p><span>{scopeEmpty ? "The app and character totals keep their history." : "Try another scope or change the filters."}</span></div>}
+        {loading && <p className="spend-loading" role="status">{visible.length ? "Loading older calls…" : "Opening the ledger…"}</p>}
+      </div>
+      {page?.key === queryKey && page.next != null && !failed && <Button type="button" variant="outline" className="spend-load-older" busy={loading} onClick={() => void load(page.next)}>Load older calls</Button>}
+    </section>
+    {selected && selected.calls > 0 && <details className="spend-token-details"><summary>Tokens & caching <Icon name="chevron" size={15} /></summary><dl><div><dt>Prompt tokens</dt><dd>{tokens(promptTokens(selected))}</dd></div><div><dt>Read from cache</dt><dd>{tokens(selected.cache_read_tokens)}</dd></div><div><dt>Written to cache</dt><dd>{tokens(selected.cache_write_tokens)}</dd></div><div><dt>Output, including thinking</dt><dd>{tokens(selected.output_tokens)}</dd></div></dl>{!selected.incomplete && selected.uncached_usd > selected.usd && <p>Caching saved approximately {usd(selected.uncached_usd - selected.usd)}.</p>}</details>}
+    <footer className="spend-method-note"><p>Estimates use model list prices{report ? ` dated ${report.prices.as_of}` : ""}. They may differ from your bill. Totals include recorded usage; a reply's cost arrives when it finishes.</p><p>The ledger keeps usage metadata after conversations fade. It contains no message text.{report && <> <a href={report.prices.source} target="_blank" rel="noreferrer">Pricing source</a></>}</p></footer>
   </div>;
 }
 
-function Tile({ label, total, demo }: { label: string; total: SpendTotal; demo: boolean }) {
-  return <div className="spend-tile"><span className="spend-tile-label">{label}</span><span className="spend-tile-value">{totalLabel(total, demo)}</span><span className="spend-tile-meta">{total.calls} {total.calls === 1 ? "call" : "calls"}</span></div>;
-}
-
-function Breakdown({ rows, demo, empty }: { rows: SpendTotal[]; demo: boolean; empty: string }) {
-  if (!rows.length) return <p className="spend-footnote">{empty}</p>;
-  return <table className="spend-table">
-    <thead><tr><th scope="col">Name</th><th scope="col">Calls</th><th scope="col">Cost</th></tr></thead>
-    <tbody>{rows.map((row) => <tr key={row.key ?? "none"}><th scope="row">{row.label ?? row.key}</th><td>{row.calls}</td><td>{totalLabel(row, demo)}</td></tr>)}</tbody>
-  </table>;
-}
-
-/** One bar per reply on this page, so growth and outliers are visible at a glance. */
-function ReplyStrip({ calls }: { calls: SpendCall[] }) {
-  const [active, setActive] = useState<number | null>(null);
-  const values = calls.map((call) => call.usd ?? 0);
-  const max = Math.max(...values, 0);
-  const shown = active ?? calls.length - 1;
-  const call = calls[shown];
-  return <section className="preference-section spend-section" aria-label="Cost of each reply on this page">
-    <h3>Reply by reply</h3>
-    <p className="spend-strip-readout" aria-live="polite">
-      Reply {shown + 1} · {timeFormat.format(new Date(call.created_at))} · <strong>{costLabel(call)}</strong> · {tokens(promptTokens(call))} prompt / {call.output_tokens == null ? "?" : tokens(call.output_tokens)} reply tokens
-    </p>
-    <div className="spend-strip" onMouseLeave={() => setActive(null)}>
-      {calls.map((item, index) => {
-        const height = max > 0 ? Math.max(6, ((item.usd ?? 0) / max) * 100) : 6;
-        return <button type="button" key={index} className={`spend-bar ${item.status === "partial" ? "is-partial" : ""} ${index === shown ? "is-active" : ""}`} style={{ height: `${height}%` }}
-          aria-label={`Reply ${index + 1}: ${costLabel(item)}`} onMouseEnter={() => setActive(index)} onFocus={() => setActive(index)} onBlur={() => setActive(null)} />;
-      })}
-    </div>
-    {calls.some((item) => item.status === "partial") && <p className="spend-footnote"><span className="spend-key is-partial" aria-hidden="true" /> Striped bars were stopped early; they show the least the reply cost.</p>}
-  </section>;
+function CallRow({ call, timezone }: { call: UsageCall; timezone?: string }) {
+  const date = new Date(call.created_at);
+  const time = Number.isNaN(date.getTime()) ? "Time unavailable" : new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: timezone }).format(date);
+  const outcomes = { completed: "Completed", stopped: "Stopped", error: "Failed", declined: "Declined", unrecorded: "Outcome unavailable" };
+  return <details className={`spend-call ${call.background ? "is-background" : ""}`}>
+    <summary aria-label={`${call.kind_label}: ${costLabel(call)}. Show call receipt`}><span className="spend-call-mark" aria-hidden="true"><Icon name={call.background ? "leaf" : "aside"} size={17} /></span><span className="spend-call-main"><strong>{call.kind_label}</strong><span>{call.persona_name ? `${call.persona_name} · ` : ""}<time dateTime={call.created_at}>{time}</time></span><span className={`spend-outcome outcome-${call.outcome}`}>{outcomes[call.outcome]}{call.duration_ms != null ? ` · ${(call.duration_ms / 1000).toFixed(1)}s` : ""}</span></span><strong className="spend-call-amount">{costLabel(call)}</strong><Icon name="chevron" size={14} /></summary>
+    <div className="spend-call-detail"><CostReceipt cost={call} background={call.background} /><p className="spend-call-reference">Call #{call.id}{call.effort ? ` · ${call.effort} effort` : ""}{call.error_code ? ` · ${call.error_code.replaceAll("_", " ")}` : ""}</p></div>
+  </details>;
 }

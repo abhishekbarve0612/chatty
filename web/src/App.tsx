@@ -1,7 +1,7 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useConversation } from "./useConversation";
 import { Message } from "./conversation/Message";
-import { CharacterChoices, Preferences, shortDescription } from "./preferences/Preferences";
+import { CharacterChoices, Preferences } from "./preferences/Preferences";
 import { Avatar } from "./ui/Avatar";
 import { BrandMark, Icon } from "./ui/Icon";
 import { Button } from "./ui/Button";
@@ -9,6 +9,8 @@ import { Dialog } from "./ui/Dialog";
 import { InlineNotice } from "./ui/InlineNotice";
 import { SpendTally } from "./spending/SpendTally";
 import { SpendingSheet } from "./spending/SpendingSheet";
+import { useUsage, type SpendScope } from "./spending/useUsage";
+import { latestTotal } from "./spending/format";
 
 type Panel = "preferences" | "characters" | "spending" | null;
 type Confirmation = { kind: "new" } | { kind: "character"; id: string; name: string } | null;
@@ -16,12 +18,21 @@ type Confirmation = { kind: "new" } | { kind: "character"; id: string; name: str
 export default function App() {
   const chat = useConversation();
   const [panel, setPanel] = useState<Panel>(null);
+  const [spendingScope, setSpendingScope] = useState<SpendScope>("conversation");
+  const usage = useUsage(!!chat.state);
+  useEffect(() => { if (chat.lastCost) void usage.refresh(); }, [chat.lastCost, usage.refresh]);
   const [confirmation, setConfirmation] = useState<Confirmation>(null);
   const [awayFromBottom, setAwayFromBottom] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const follow = useRef(true);
-  const persona = chat.state?.personas.find((entry) => entry.id === chat.state?.persona_id) ?? { id: "mira", name: "Mira", tagline: "Warm & easygoing" };
+  const persona = chat.state?.personas.find((entry) => entry.id === chat.state?.persona_id) ?? { id: "", name: "your character", tagline: "A little space to talk" };
+  const scoped = usage.scoped?.session_id === chat.state?.session_id && usage.scoped?.persona_id === persona.id ? usage.scoped?.spending : null;
+  const spending = chat.spending ? { ...chat.spending,
+    conversation: latestTotal(chat.spending.conversation, scoped?.conversation) ?? chat.spending.conversation,
+    character: latestTotal(chat.spending.character, scoped?.character) ?? chat.spending.character,
+    all_time: latestTotal(chat.spending.all_time, scoped?.all_time) ?? chat.spending.all_time,
+  } : scoped ?? null;
   const thoughts = chat.state?.thoughts_display ?? "tap";
   const costDisplay = chat.state?.cost_display ?? "reply";
   const last = chat.items[chat.items.length - 1];
@@ -78,6 +89,7 @@ export default function App() {
   const pageDate = chat.items.find((item) => item.createdAt)?.createdAt;
   const date = new Date(pageDate || Date.now());
   const dateLabel = Number.isNaN(date.getTime()) ? "This conversation" : new Intl.DateTimeFormat(undefined, { month: "long", day: "numeric" }).format(date);
+  const openSpending = (scope: SpendScope = "app") => { chat.clearNotice(); setSpendingScope(scope); setPanel("spending"); };
 
   return <div className={`app notebook persona-${persona.id}`}>
     <aside className="character-rail" aria-label="Characters">
@@ -91,9 +103,10 @@ export default function App() {
     <section className="conversation-space" aria-label={`Conversation with ${persona.name}`}>
       <header className="conversation-header">
         <button type="button" className="mobile-character" aria-label="Choose character" onClick={() => setPanel("characters")}><Avatar id={persona.id} name={persona.name} size="small" /><span>{persona.name}</span><Icon name="chevron" size={16} /></button>
-        <div className="conversation-caption"><span>{persona.name}</span><span className="header-separator">/</span><span>{shortDescription[persona.id]}</span></div>
-        <div className="header-actions">{costDisplay !== "off" && chat.state && <SpendTally spending={chat.spending} lastCost={chat.lastCost} onOpen={() => { chat.clearNotice(); setPanel("spending"); }} />}<span className="connection-label">{chat.health?.provider === "fake" ? "Demo replies" : chat.health ? "Model connected" : "Connecting…"}</span><Button type="button" className="header-new" onClick={startNew} aria-label="Start a new conversation" disabled={blocked || chat.admitting}><Icon name="plus" /><span>New conversation</span></Button><Button type="button" className="icon-button header-preferences" aria-label="Open preferences" title="Preferences" onClick={() => { chat.clearNotice(); setPanel("preferences"); }}><Icon name="settings" /></Button></div>
+        <div className="conversation-caption"><span>{persona.name}</span><span className="header-separator">/</span><span>{persona.tagline}</span></div>
+        <div className="header-actions"><span className="connection-label">{chat.health?.provider === "fake" ? "Demo replies" : chat.health ? "Model connected" : "Connecting…"}</span><Button type="button" className="header-new" onClick={startNew} aria-label="Start a new conversation" disabled={blocked || chat.admitting}><Icon name="plus" /><span>New conversation</span></Button><Button type="button" className="icon-button header-preferences" aria-label="Open preferences" title="Preferences" onClick={() => { chat.clearNotice(); setPanel("preferences"); }}><Icon name="settings" /></Button></div>
       </header>
+      {costDisplay !== "off" && chat.state && <SpendTally spending={spending ? { ...spending, character: latestTotal(spending.character, usage.summary?.by_character.find((row) => row.key === persona.id)) ?? spending.character } : null} summary={usage.summary} personaName={persona.name} lastCost={chat.lastCost} replying={chat.replying} onOpen={openSpending} />}
       <div className="messages" ref={scroller} onScroll={() => {
         const element = scroller.current;
         if (!element) return;
@@ -124,8 +137,8 @@ export default function App() {
       </div>
     </section>
     <div className="sr-only" aria-live="polite" aria-atomic="true">{chat.announcement}</div>
-    {panel && <Dialog title={panel === "preferences" ? "Preferences" : panel === "spending" ? "Spending" : "Your characters"} sheet onClose={() => setPanel(null)} busy={!!chat.pending}>
-      {panel === "spending" ? <SpendingSheet spending={chat.spending} personaName={persona.name} /> : panel === "preferences" ? <Preferences chat={chat} onChoose={chooseCharacter} onOpenSpending={() => setPanel("spending")} /> : <><p className="panel-intro">Three different ways to see the day.</p><CharacterChoices chat={chat} onChoose={chooseCharacter} /><InlineNotice notice={chat.notice} onReconnect={() => void chat.load()} /></>}
+    {panel && <Dialog title={panel === "preferences" ? "Preferences" : panel === "spending" ? "Spending" : "Your characters"} sheet className={panel === "spending" ? "dialog-spending" : ""} onClose={() => setPanel(null)} busy={!!chat.pending}>
+      {panel === "spending" ? <SpendingSheet spending={spending} personaName={persona.name} personaId={persona.id} personas={chat.state?.personas ?? []} sessionId={chat.state?.session_id ?? null} initialScope={spendingScope} usage={usage} /> : panel === "preferences" ? <Preferences chat={chat} onChoose={chooseCharacter} onOpenSpending={() => openSpending("app")} /> : <><p className="panel-intro">Four different ways to see the day.</p><CharacterChoices chat={chat} onChoose={chooseCharacter} /><InlineNotice notice={chat.notice} onReconnect={() => void chat.load()} /></>}
     </Dialog>}
     {confirmation && <Dialog title={confirmation.kind === "new" ? "Start a new conversation?" : `Talk with ${confirmation.name}?`} onClose={() => setConfirmation(null)} busy={!!chat.pending}>
       <p className="confirmation-copy">{confirmation.kind === "new" ? "This ends your current conversation and opens a fresh page." : `This ends your current conversation with ${persona.name} and starts a new one with ${confirmation.name}.`} {chat.draft.trim() ? "Your unsent draft will be cleared. " : ""}The old local transcript may remain until its retention window ends.</p>

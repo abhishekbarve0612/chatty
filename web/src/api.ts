@@ -4,6 +4,7 @@ export type CostStatus = "exact" | "partial" | "unpriced" | "demo" | "unknown";
 
 /** What one model call cost. usd is a lower bound when status is "partial". */
 export interface Cost {
+  call_id?: number;
   status: CostStatus;
   usd: number | null;
   model: string | null;
@@ -27,6 +28,13 @@ export interface SpendTotal {
   cache_write_tokens: number;
   cache_read_tokens: number;
   output_tokens: number;
+  completed?: number;
+  stopped?: number;
+  failed?: number;
+  saved_usd?: number;
+  avg_duration_ms?: number | null;
+  first_at?: string | null;
+  last_at?: string | null;
 }
 
 export interface SpendingTotals {
@@ -34,7 +42,47 @@ export interface SpendingTotals {
   character: SpendTotal;
   today: SpendTotal;
   all_time: SpendTotal;
+  background?: SpendTotal;
   demo: boolean;
+}
+
+export const EMPTY_SPEND_TOTAL: SpendTotal = { calls: 0, usd: 0, uncached_usd: 0, incomplete: 0, input_tokens: 0, cache_write_tokens: 0, cache_read_tokens: 0, output_tokens: 0 };
+
+export interface UsageSummary {
+  generated_at: string;
+  timezone: string;
+  demo: boolean;
+  overall: SpendTotal;
+  foreground: SpendTotal;
+  background: SpendTotal;
+  by_kind: (SpendTotal & { background: boolean; description: string })[];
+  by_character: SpendTotal[];
+  by_model: SpendTotal[];
+  prices: { as_of: string; source: string };
+}
+export interface UsageCall extends Cost {
+  id: number;
+  kind: string;
+  kind_label: string;
+  background: boolean;
+  outcome: "completed" | "stopped" | "error" | "declined" | "unrecorded";
+  error_code: string | null;
+  duration_ms: number | null;
+  effort: string | null;
+  session_id: string | null;
+  persona_id: string | null;
+  persona_name: string | null;
+  message_id: number | null;
+  created_at: string;
+}
+export interface UsagePage { items: UsageCall[]; next_before_id: number | null }
+export interface UsageOverall { all: SpendTotal; foreground: SpendTotal; background: SpendTotal; today: SpendTotal }
+export interface UsageFilters {
+  session_id?: string;
+  persona_id?: string;
+  background?: boolean;
+  model?: string;
+  outcome?: string;
 }
 
 export interface SpendCall extends Cost {
@@ -130,9 +178,17 @@ async function json<T>(response: Response): Promise<T> {
 
 const requestSignal = () => AbortSignal.timeout(15_000);
 export const getHealth = () => fetch("/api/health", { signal: requestSignal() }).then((r) => json<Health>(r));
-export const getState = () => fetch("/api/state", { signal: requestSignal() }).then((r) => json<AppState>(r));
+export const getState = (signal?: AbortSignal) => fetch("/api/state", { signal: signal ? AbortSignal.any([signal, requestSignal()]) : requestSignal() }).then((r) => json<AppState>(r));
 
 export const getSpending = () => fetch("/api/spending", { signal: requestSignal() }).then((r) => json<SpendingReport>(r));
+export const getUsageSummary = (signal?: AbortSignal) => fetch("/api/usage/summary", { signal: signal ? AbortSignal.any([signal, requestSignal()]) : requestSignal() }).then((r) => json<UsageSummary>(r));
+export function usageUrl(filters: UsageFilters, csv = false, before?: number | null) {
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(filters)) if (value !== undefined && value !== "") query.set(key, String(value));
+  if (!csv) { query.set("limit", "20"); if (before != null) query.set("before_id", String(before)); }
+  return `/api/usage/calls${csv ? ".csv" : ""}?${query}`;
+}
+export const getUsageCalls = (filters: UsageFilters, before?: number | null, signal?: AbortSignal) => fetch(usageUrl(filters, false, before), { signal: signal ? AbortSignal.any([signal, requestSignal()]) : requestSignal() }).then((r) => json<UsagePage>(r));
 
 export type SettingsPatch = { persona_id?: string; thoughts_display?: ThoughtsDisplay; cost_display?: CostDisplay };
 export const updateSettings = (patch: SettingsPatch) =>

@@ -17,7 +17,7 @@ export const Message = memo(function Message({ item, persona, thoughts, costDisp
   const cost = item.role === "assistant" && costDisplay === "reply" && item.cost ? item.cost : null;
   if (!item.bubbles.some(Boolean) && !aside && item.status !== "error") {
     // A reply that was only an emoji reaction still has a price.
-    return cost ? <div className="reaction-cost"><span>{persona.name} reacted</span><CostStamp cost={cost} open={receipt} controls={receiptId} onToggle={() => setReceipt(!receipt)} />{receipt && <CostReceipt id={receiptId} cost={cost} />}</div> : null;
+    return cost ? <div className="reaction-cost"><span>{item.status === "stopped" ? "Reply stopped" : "Receipt"}</span><CostStamp cost={cost} open={receipt} controls={receiptId} onToggle={() => setReceipt(!receipt)} />{receipt && <CostReceipt id={receiptId} cost={cost} />}</div> : null;
   }
   return <article className={`message-group message-${item.role}`} aria-label={item.role === "user" ? "Your message" : `${persona.name}'s reply`}>
     {item.role === "assistant" && <div className="message-identity"><span className="margin-dot" /><Avatar id={persona.id} name={persona.name} /></div>}

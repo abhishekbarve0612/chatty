@@ -117,6 +117,10 @@ class Conversation:
         session = await self._store.active_session()
         if session is None:
             return None
+        # A retired saved persona must never lend its transcript to the fallback.
+        if session.persona_id != (await self.persona()).id:
+            await self._end(session)
+            return None
         gap = now - session.last_active_at
         if gap.total_seconds() >= self._settings.session_gap_minutes * 60:
             await self._end(session)
@@ -202,10 +206,11 @@ class Conversation:
                 [bool(r.thought) for r in replies[-10:]],
                 persona,
             )
-            last_seen = await self._store.get_setting(_LAST_SEEN)
+            last_seen_key = f"{_LAST_SEEN}:{persona.id}"
+            last_seen = await self._store.get_setting(last_seen_key)
             await self._store.add_message(session.id, "user", text, now, delicate=signals.delicate)
             await self._store.touch_session(session.id, now)
-            await self._store.set_setting(_LAST_SEEN, now.isoformat())
+            await self._store.set_setting(last_seen_key, now.isoformat())
 
             tail: list[MessageRow] = []
             if previous is not None:

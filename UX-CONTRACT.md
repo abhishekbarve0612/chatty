@@ -36,6 +36,7 @@ No table-selection, upload, date-picker, account, or payment capability is neede
 | --- | --- | --- | --- | --- |
 | Form | `web/src/App.tsx` | Server max_message_chars; useConversation admission | Auto-growing textarea; native preferences radios | App interaction tests, IME and browser keyboard checks |
 | Scrollbar | `web/src/styles.css` | Shared CSS scrollbar properties | Message pane and dialog body, forced-colors system fallback | Desktop/mobile scroll and Jump to latest browser checks |
+| Select/Listbox | Native select in `web/src/spending/SpendingSheet.tsx` | Usage API exact-match filters | Character, work type, and model | Scope/filter interaction tests and browser keyboard checks |
 
 ## Conversation rules
 
@@ -55,6 +56,9 @@ No table-selection, upload, date-picker, account, or payment capability is neede
 - Hiding an aside does not remove stored text or change backend inference behavior. It changes display only.
 - Persona PATCH now atomically cancels the active turn, ends the session, and changes character. Previous-tail context is scoped to that character. Same-persona/display patches preserve the session. Invalid combined patches make no partial change.
 - The UI confirms switching from a populated conversation or draft, then rehydrates the authoritative empty session. Previous replies are never relabeled as the new character's.
+- The selectable cast is Shin-chan, Chung Myung, Frieren and Maomao, with fresh persona IDs. An old or mismatched active session ends through normal retention before restoring or sending under the fallback persona. Old transcripts and spending records are not reassigned or deleted; legacy ledger labels remain readable.
+- Earlier characters with recorded usage remain inspectable in Spending, marked Earlier character. This does not restore them to the chat picker. Last-chat timestamps are scoped to each persona, so a first meeting never borrows another character's greeting context.
+- Character sheets own voice, pause motives, recall style and examples. Pauses are brief fictional cues, not a frequency quota or private model reasoning. Demo replies are character-specific canned examples; live voice quality requires a hosted model.
 
 ## Session and retention rules
 
@@ -78,7 +82,11 @@ No table-selection, upload, date-picker, account, or payment capability is neede
 - Every model call is recorded in one server-side ledger (`spend` table, `src/chatty/spending.py`) with kind, model, input/cache-write/cache-read/output tokens, and estimated USD. Replies record kind `reply`; background jobs must record their own kind through `Spending.record`, so totals always include them. The ledger stores no message text and outlives transcripts.
 - Each reply's terminal event (`completed`, `stopped`, `error`) carries `cost` (that call) and `spending` (running totals: conversation, character, today, all time). `/api/state` returns per-message `cost` and current `spending`; `/api/spending` returns the conversation-focused report. The full call log, summaries and live feed are documented in [docs/api/usage.md](docs/api/usage.md).
 - Costs are estimates at dated list prices, never presented as a bill. A stopped reply whose output was not reported shows "≥" (a lower bound). A model without a known price shows tokens only. Demo replies show "Demo · free". Never show an unknown cost as $0.
-- Display is backend-owned (`cost_display`: `reply`, `total`, `off`). Hiding costs never stops recording them. The header tally opens the Spending sheet; per-reply stamps unfold a receipt below the reply.
+- Display is backend-owned (`cost_display`: `reply`, `total`, `off`). Hiding costs never stops recording them. A three-part ribbon shows conversation, current-character lifetime and app all-time totals; each opens the corresponding Spending scope. Per-reply stamps unfold a receipt below the reply.
+- One `useUsage` subscription consumes `/api/usage/stream`, revalidates `/api/usage/summary` and the spending/session metadata from `/api/state`, and shares authoritative totals across UI surfaces. The state read never restores chat messages or drafts; session and persona IDs must match before scoped totals are used. Old GET responses cannot overwrite newer ones, and fewer recorded calls cannot replace a fresher total. Feed failures retain readable totals with a freshness notice; retry never posts a message.
+- The sheet uses `/api/usage/calls` with server-side scope/work/model filters and cursor pagination. CSV export uses identical filters. Filters affect receipts, not the scope's headline total. Selecting another character here changes only the spending view.
+- Inspecting older pages preserves them when live activity arrives and offers Refresh calls. Native disclosure rows expose outcomes, duration, models, token/cost parts, and incomplete usage. No prompt or reply text is searched or displayed by the ledger.
+- New conversation and idle rollover reset only the conversation total; app and character history persist. Demo mode must not mask earlier paid history. Missing output usage or prices are never rendered as zero charges.
 
 ## Future memory surface
 

@@ -12,8 +12,8 @@ def row(i, role, content):
 
 
 def test_stable_prompt_has_no_per_turn_data():
-    text = stable_system(PERSONAS["sam"])
-    assert "Sam" in text and "<pause>" in text and "<split>" in text
+    text = stable_system(PERSONAS["frieren"])
+    assert "Frieren" in text and "<pause>" in text and "<split>" in text
     assert "2026" not in text and "Thursday" not in text
 
 

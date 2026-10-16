@@ -127,7 +127,7 @@ async def test_summary_splits_direct_messages_from_background_work(settings, sto
     assert kinds["consolidation"]["background"] is True
     assert {row["key"]: row["calls"] for row in summary["by_outcome"]} == {"completed": 3}
     labels = {row["key"]: row["label"] for row in summary["by_character"]}
-    assert labels == {"mira": "Mira", None: "No character"}
+    assert labels == {"shinchan": "Shin-chan", None: "No character"}
     # 20:00 UTC on Oct 15 is already Oct 16 in Asia/Kolkata.
     assert [row["key"] for row in summary["by_day"]] == ["2026-10-16"]
     assert summary["prices"]["as_of"] == "2026-10-16"
@@ -200,8 +200,8 @@ async def test_http_usage_endpoints(settings):
     async with app.router.lifespan_context(app):
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-            await client.post("/api/turns", json={"message": "hi"})
-            await client.post("/api/turns", json={"message": "hello"})
+            await client.post("/api/turns", json={"message": "private message foxglove 791"})
+            await client.post("/api/turns", json={"message": "private message marigold 482"})
 
             summary = (await client.get("/api/usage/summary")).json()
             assert summary["foreground"]["calls"] == 2 and summary["background"]["calls"] == 0
@@ -219,7 +219,9 @@ async def test_http_usage_endpoints(settings):
             assert csv.headers["content-type"].startswith("text/csv")
             lines = csv.text.strip().splitlines()
             assert lines[0].startswith("id,created_at,kind") and len(lines) == 3
-            assert "hi" not in csv.text.split("\n", 1)[1]  # no message text, ever
+            assert "private message foxglove 791" not in csv.text
+            assert "private message marigold 482" not in csv.text
+            assert "content" not in lines[0].split(",")  # no transcript columns
 
             bad = await client.get("/api/usage/summary", params={"days": 0})
             assert bad.status_code == 422

@@ -3,9 +3,8 @@ import { Avatar } from "../ui/Avatar";
 import { InlineNotice } from "../ui/InlineNotice";
 import { Icon } from "../ui/Icon";
 
-export const shortDescription: Record<string, string> = { mira: "Warm & easygoing", jules: "Dry wit, soft heart", sam: "Thoughtful & candid" };
 export function CharacterChoices({ chat, onChoose }: { chat: ReturnTypeOfConversation; onChoose: (id: string) => void }) {
-  return <div className="character-choices">{chat.state?.personas.map((persona) => <button type="button" key={persona.id} className={`character-choice ${chat.state?.persona_id === persona.id ? "is-selected" : ""}`} aria-label={`Talk with ${persona.name}`} aria-pressed={chat.state?.persona_id === persona.id} disabled={!!chat.pending || chat.admitting} onClick={() => onChoose(persona.id)}><Avatar id={persona.id} name={persona.name} /><span className="character-copy"><strong>{persona.name}</strong><span>{shortDescription[persona.id] ?? persona.tagline}</span></span>{chat.state?.persona_id === persona.id && <Icon name="check" size={17} />}</button>)}</div>;
+  return <div className="character-choices">{chat.state?.personas.map((persona) => <button type="button" key={persona.id} className={`character-choice ${chat.state?.persona_id === persona.id ? "is-selected" : ""}`} aria-label={`Talk with ${persona.name}`} aria-pressed={chat.state?.persona_id === persona.id} disabled={!!chat.pending || chat.admitting} onClick={() => onChoose(persona.id)}><Avatar id={persona.id} name={persona.name} /><span className="character-copy"><strong>{persona.name}</strong><span>{persona.tagline}</span></span>{chat.state?.persona_id === persona.id && <Icon name="check" size={17} />}</button>)}</div>;
 }
 export function Preferences({ chat, onChoose, onOpenSpending }: { chat: ReturnTypeOfConversation; onChoose: (id: string) => void; onOpenSpending?: () => void }) {
   const mode = chat.state?.thoughts_display ?? "tap";

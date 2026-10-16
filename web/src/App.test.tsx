@@ -24,15 +24,17 @@ let server: AppState;
 let failSettings: boolean;
 let failSend: boolean;
 let failEnd: boolean;
+let failUsage: boolean;
 let held: boolean;
 let streams: ReadableStreamDefaultController<Uint8Array>[];
 let sent: string[];
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
 beforeEach(() => {
-  server = structuredClone(initial); failSettings = false; failSend = false; failEnd = false; held = false; streams = []; sent = [];
+  server = structuredClone(initial); failSettings = false; failSend = false; failEnd = false; failUsage = false; held = false; streams = []; sent = [];
   vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
   HTMLElement.prototype.scrollIntoView = vi.fn();
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+    if (url === "/api/usage/summary" && failUsage) throw new Error("usage offline");
     if (url === "/api/health") return json({ ok: true, provider: "fake", model: null });
     if (url === "/api/state") return json(server);
     if (url === "/api/settings") {
@@ -44,12 +46,13 @@ beforeEach(() => {
     }
     if (url === "/api/conversation/end") {
       if (failEnd) return json({ code: "end_failed", message: "Couldn't start a fresh page." }, 500);
-      server.messages = []; server.session_id = null; return json(server);
+      server.messages = []; server.session_id = null; server.spending = { ...server.spending, conversation: zero }; return json(server);
     }
     if (url === "/api/turns") {
       const { message } = JSON.parse(String(init?.body)); sent.push(message);
       if (failSend) return json({ code: "message_too_long", message: "That message is too long." }, 413);
       if (held) return new Response(new ReadableStream<Uint8Array>({ start(controller) { streams.push(controller); } }), { headers: { "Content-Type": "text/event-stream" } });
+      server.spending = afterReply;
       const events = [
         { type: "accepted", session_id: "s" },
         { type: "thought_delta", text: "a gentle moment." },
@@ -61,6 +64,8 @@ beforeEach(() => {
       });
     }
     if (url === "/api/spending") return json({ totals: afterReply, conversation_calls: [{ ...replyCost, kind: "reply", created_at: "2026-10-16T10:00:00Z", message_id: 2 }], by_character: [{ ...afterReply.character, key: "mira", label: "Mira" }], by_kind: [{ ...afterReply.character, key: "reply", label: "Replies" }], by_model: [], prices: { as_of: "2026-10-16", source: "https://example.test/pricing" } });
+    if (url === "/api/usage/summary") return json({ generated_at: "2026-10-16T10:00:00Z", timezone: "Asia/Kolkata", demo: false, overall: server.spending.all_time, foreground: server.spending.all_time, background: zero, by_character: [{ ...server.spending.character, key: server.persona_id, label: "Mira" }], by_model: [], by_kind: [], prices: { as_of: "2026-10-16", source: "https://example.test/pricing" } });
+    if (url.startsWith("/api/usage/calls?")) return json({ items: [{ ...replyCost, id: 1, kind: "reply", kind_label: "Direct reply", background: false, outcome: "completed", persona_id: "mira", persona_name: "Mira", session_id: "s", duration_ms: 500, effort: "low", error_code: null, created_at: "2026-10-16T10:00:00Z", message_id: 2 }], next_before_id: null });
     if (url.includes("/stop")) { if (held) deliver(streams.length - 1, { type: "stopped" }); return json({ stopped: true }); }
     throw new Error(`Unexpected request: ${url}`);
   });
@@ -207,8 +212,10 @@ describe("notebook conversation", () => {
     expect(within(receipt).getByText(/Caching saved \$0\.0003/)).toBeTruthy();
     await user.click(screen.getByRole("button", { name: /This conversation has cost \$0\.0005/ }));
     const sheet = await screen.findByRole("dialog", { name: "Spending" });
-    expect(await within(sheet).findByRole("button", { name: "Reply 1: $0.0005" })).toBeTruthy();
-    expect(within(sheet).getByText(/Background work, like memory consolidation/)).toBeTruthy();
+    expect(await within(sheet).findByText("Direct reply")).toBeTruthy();
+    expect(within(sheet).getByRole("group", { name: "Spending scope" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /With Mira has cost \$0\.0005/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /All time has cost \$0\.0005/ })).toBeTruthy();
   });
 
   it("can hide per-reply prices or all costs", async () => {
@@ -222,7 +229,56 @@ describe("notebook conversation", () => {
     await user.click(screen.getByRole("button", { name: "Preferences" }));
     await user.click(screen.getByRole("radio", { name: /Running total only/ }));
     await user.click(screen.getByRole("button", { name: "Close Preferences" }));
-    expect(await screen.findByRole("button", { name: /Open spending/ })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: /This conversation has cost.*Open spending/ })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /This reply cost/ })).toBeNull();
+  });
+
+  it("does not carry the last-reply increment into a fresh conversation", async () => {
+    const user = userEvent.setup(); render(<App />);
+    await user.type(await screen.findByRole("textbox", { name: "Message Mira" }), "hello");
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+    await screen.findByText("Last reply");
+    await user.click(screen.getByRole("button", { name: "Start a new conversation" }));
+    await user.click(screen.getByRole("button", { name: "Start new conversation" }));
+    await screen.findByText("Start anywhere.");
+    expect(screen.queryByText("Last reply")).toBeNull();
+  });
+
+  it("keeps newer receipt totals visible when the summary refresh fails", async () => {
+    const user = userEvent.setup(); render(<App />);
+    const input = await screen.findByRole("textbox", { name: "Message Mira" });
+    await user.type(input, "hello"); failUsage = true;
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+    await screen.findByRole("button", { name: /This reply cost \$0\.0005/ });
+    expect(screen.getByRole("button", { name: /With Mira has cost \$0\.0005/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /All time has cost \$0\.0005/ })).toBeTruthy();
+  });
+
+  it("resets the conversation tally when an idle session rolls over before its reply finishes", async () => {
+    held = true; server.session_id = "expired"; server.spending = afterReply;
+    server.messages = [{ id: 1, role: "user", content: "old session", thought: null, interrupted: false, created_at: "2026-10-16T10:00:00Z" }];
+    const user = userEvent.setup(); render(<App />);
+    await user.type(await screen.findByRole("textbox", { name: "Message Mira" }), "new session");
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+    deliver(0, { type: "accepted", session_id: "new" });
+    await screen.findByRole("button", { name: /This conversation has cost \$0\. Open spending/ });
+    deliver(0, { type: "stopped" });
+  });
+
+  it("ignores an older interrupted turn's totals after the newer receipt finishes", async () => {
+    held = true; const user = userEvent.setup(); render(<App />);
+    const input = await screen.findByRole("textbox", { name: "Message Mira" });
+    await user.type(input, "first message"); await user.click(screen.getByRole("button", { name: "Send message" }));
+    deliver(0, { type: "accepted", session_id: "s" });
+    await waitFor(() => expect((input as HTMLTextAreaElement).value).toBe(""));
+    await user.type(input, "second message"); await user.click(screen.getByRole("button", { name: "Send message" }));
+    deliver(1, { type: "accepted", session_id: "s" });
+    deliver(1, { type: "bubble_start" }); deliver(1, { type: "text_delta", text: "newest reply" });
+    const newer = Object.fromEntries(Object.entries(afterReply).map(([key, value]) => [key, typeof value === "object" ? { ...value, calls: 2, usd: 0.001 } : value]));
+    deliver(1, { type: "completed", cost: replyCost, spending: newer });
+    await screen.findByRole("button", { name: /This conversation has cost \$0\.0010/ });
+    deliver(0, { type: "stopped", cost: replyCost, spending: afterReply });
+    await waitFor(() => expect(screen.getAllByRole("button", { name: /This reply cost/ }).length).toBe(2));
+    expect(screen.getByRole("button", { name: /This conversation has cost \$0\.0010/ })).toBeTruthy();
   });
 });

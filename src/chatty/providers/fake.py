@@ -3,6 +3,7 @@
 import asyncio
 from collections.abc import AsyncIterator
 
+from chatty.personas import PERSONAS
 from chatty.pricing import UsagePart
 from chatty.providers.base import ProviderEvent, SpeakerRequest
 
@@ -46,6 +47,45 @@ class FakeProvider:
                 "<pause>(this matters. slow down.)</pause>I'm really glad you told me."
                 "<split>are you safe right now?"
             )
+        persona = next(
+            (
+                p
+                for p in PERSONAS.values()
+                if request.stable_system.startswith(f"You are {p.name}.")
+            ),
+            None,
+        )
+        if persona is not None:
+            if "closer" in hints:
+                return "<react>👋</react>"
+            if "delicate" in hints:
+                return {
+                    "shinchan": "<pause>(oh. no jokes.)</pause>That sounds bad. "
+                    "Can I sit with you a little?",
+                    "chung-myung": "<pause>(this isn't a fight to win.)</pause>All right. "
+                    "I'm listening. Tell me what happened.",
+                    "frieren": "<pause>(this matters to them.)</pause>You don't have to "
+                    "find the right words immediately. I'm here.",
+                    "maomao": "<pause>(careful. this matters.)</pause>That sounds difficult. "
+                    "Would company help, or something practical?",
+                }[persona.id]
+            if last.casefold().strip(" .!?") == "i skipped studying again":
+                return persona.examples[0].reply
+            if "Short message" in hints:
+                return {
+                    "shinchan": "Hehe. Snack break?",
+                    "chung-myung": "Hah. Go on.",
+                    "frieren": "Mm. I'm listening.",
+                    "maomao": "Interesting. A little context would help.",
+                }[persona.id]
+            words = [w for w in last.split() if len(w) > 3]
+            topic = words[-1].strip("?.!,") if words else "that"
+            return {
+                "shinchan": f"Is {topic} the fun part? I vote for the fun part.",
+                "chung-myung": f"All right, tell me about {topic}. I'll save the lecture.",
+                "frieren": f"You mentioned {topic}. I'd like to hear a little more.",
+                "maomao": f"What about {topic} caught your attention?",
+            }[persona.id]
         if "delicate" in hints:
             return "<pause>(hm. careful here.)</pause>oh. that's a lot<split>want to talk about it?"
         if "closer" in hints:

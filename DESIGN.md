@@ -17,6 +17,8 @@ typography:
     fontFamily: '"Roboto Variable", "Segoe UI", sans-serif'
   utility:
     fontFamily: '"Roboto Variable", "Segoe UI", sans-serif'
+  ledger:
+    fontFamily: 'Georgia, "Times New Roman", serif'
 rounded:
   control: "12px"
   composer: "26px"
@@ -77,13 +79,23 @@ Controls have visible focus and 44px primary touch targets. Reduced motion remov
 - `web/src/App.tsx`: shell, composer, scroll following, sheets and confirmations.
 - `web/src/conversation/Message.tsx`: grouped notes, timestamps, stickers, asides.
 - `web/src/preferences/Preferences.tsx`: character actions, native display radios, retention/model disclosure.
-- `web/src/spending/`: price stamp and receipt slip, header tally, Spending sheet (hero total, tiles, per-reply bars, breakdown tables).
+- `web/src/spending/`: three-scope spending ribbon, reply receipts, live usage subscription, and a filtered/paginated call ledger in a native sheet.
 - `web/src/ui/`: Button, Avatar, Dialog, InlineNotice, Icon primitives.
 - `web/src/chat.ts`, `player.ts`, `api.ts`: reduction, one pacing owner, HTTP/SSE contracts.
 
 ## Content and scope
 
-Mira is warm/easygoing, Jules has dry wit, and Sam is thoughtful/candid. Changing character atomically ends the current session and scopes previous-tail context to that character. Confirmation explains draft clearing and temporary retention. New conversation ends a session; it does not immediately delete a transcript.
+Spending uses the existing paper identity, a three-part scope selector, hairline ledger rows and a restrained serif total. `typography.ledger` maps to `--font-ledger` in the canonical stylesheet; all other spending type uses the existing Roboto. Feature geometry lives in `web/src/spending/spending.css`, imported by `styles.css`. Paper and the subtle footer sprig are optimized local assets from the selected 12UI D concept; portraits, icons, and branding retain their canonical owners.
+
+The conversation ribbon shows This conversation, With the current character, and All time. A small last-reply label appears briefly after completion. It resets when a new page or character starts. A reply in progress has no invented running charge. Each price stamp unfolds a receipt. The sheet shows scoped totals, app-wide foreground/background spending, character totals, native work/model filters, CSV export, and older calls. Selecting a character in Spending inspects costs without switching the conversation.
+
+Unknown costs remain unknown, partial totals show a lower bound, and demo mode cannot hide earlier paid ledger amounts. Amounts are estimates in USD. Background work refreshes via one shared usage feed; stale totals remain visible with a paused/refresh notice. The backend price table is authoritative and the UI contains no hardcoded model rates.
+
+The cast is Shin-chan, Chung Myung, Frieren and Maomao. Shared `Avatar` uses local, generated gouache portraits on ivory; character fallback backgrounds use ochre, plum, lavender and jade tints in the canonical stylesheet. The notebook's global sage palette remains unchanged. Character descriptions come directly from the server. A failed portrait falls back to an initial and does not prevent loading the next character's portrait.
+
+Pause motives differ: Shin-chan reacts first, Chung Myung steps back for consequences and loyalty, Frieren notices delayed emotional meaning, and Maomao considers evidence and trouble. Frequency is a soft ceiling, never a quota. Asides are short fictional cues. Each sheet has its own recall style, using only context actually supplied; this does not add a durable memory subsystem.
+
+Changing character atomically ends the current session and scopes previous-tail context to that character. Confirmation explains draft clearing and temporary retention. An existing session belonging to a retired character ends through normal retention before the new default is displayed or sent a message. Retired costs keep their original attribution and remain in app totals. New conversation ends a session; it does not immediately delete a transcript.
 
 Preferences reads session/retention configuration from the server. Hosted replies send context to their configured provider. No drafts or transcripts use browser storage. Durable memory CRUD, graph navigation, provenance, uploads, accounts, and provider selection remain future backend work and have no simulated controls.
 

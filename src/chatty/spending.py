@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from chatty.personas import PERSONAS
+from chatty.personas import persona_name
 from chatty.pricing import Cost, UsagePart, price, price_table
 from chatty.store import CallEntry, CallFilter, Store
 
@@ -230,8 +230,7 @@ class Spending:
             row.update(label=info.label, background=info.background, description=info.description)
         by_character = await grouped("persona_id")
         for row in by_character:
-            persona = PERSONAS.get(row["key"] or "")
-            row["label"] = persona.name if persona else "No character"
+            row["label"] = persona_name(row["key"]) or "No character"
         recent = CallFilter(
             since=since or self._today_start() - timedelta(days=days - 1), until=until
         )
@@ -291,11 +290,10 @@ class Spending:
 def _with_labels(row: dict | None) -> dict | None:
     if row is None:
         return None
-    persona = PERSONAS.get(row.get("persona_id") or "")
     return {
         **row,
         "kind_label": kind_info(row["kind"]).label,
-        "persona_name": persona.name if persona else None,
+        "persona_name": persona_name(row.get("persona_id")),
     }
 
 

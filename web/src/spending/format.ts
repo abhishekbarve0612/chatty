@@ -12,6 +12,12 @@ export function usd(value: number): string {
 
 export const tokens = (value: number) => tokenFormat.format(value);
 
+/** The ledger only appends: the snapshot with more calls is the newer total. */
+export function latestTotal(receipt?: SpendTotal, summary?: SpendTotal): SpendTotal | undefined {
+  if (!receipt) return summary;
+  return !summary || receipt.calls >= summary.calls ? receipt : summary;
+}
+
 /** A reply's cost as one short label, honest about what is and isn't known. */
 export function costLabel(cost: Cost): string {
   switch (cost.status) {
@@ -22,16 +28,17 @@ export function costLabel(cost: Cost): string {
     case "unpriced":
       return `${tokens(promptTokens(cost) + (cost.output_tokens ?? 0))} tokens`;
     case "partial":
-      return `≥ ${usd(cost.usd ?? 0)}`;
+      return cost.usd == null ? "Cost unknown" : `≥ ${usd(cost.usd)}`;
     default:
-      return usd(cost.usd ?? 0);
+      return cost.usd == null ? "Cost unknown" : usd(cost.usd);
   }
 }
 
 /** A running total, marked as a lower bound when some calls were cut short. */
 export function totalLabel(total: SpendTotal | undefined, demo = false): string {
-  if (!total || !total.calls) return demo ? "Demo · free" : "$0";
-  if (demo) return "Demo · free";
+  if (!total) return "—";
+  if (total.incomplete && !total.usd) return "Not fully reported";
+  if (demo && !total.usd) return "Demo · free";
   return `${total.incomplete ? "≥ " : ""}${usd(total.usd)}`;
 }
 
