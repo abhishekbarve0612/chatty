@@ -12,6 +12,10 @@ const original: AppState = {
   personas: [{ id: "mira", name: "Mira", tagline: "Warm" }, { id: "jules", name: "Jules", tagline: "Dry wit" }],
   max_message_chars: 8000, history: { session_gap_minutes: 30, max_retention_hours: 72 },
   cost_display: "reply", spending: noSpending,
+  language: "english", languages: [
+    { id: "english", name: "English", description: "Replies in English." },
+    { id: "hinglish", name: "Hinglish", description: "Hindi and English mixed, in English letters." },
+  ],
 };
 const json = (value: unknown) => new Response(JSON.stringify(value));
 let server: AppState;

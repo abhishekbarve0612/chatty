@@ -112,6 +112,12 @@ export interface PersonaSummary {
   tagline: string;
 }
 
+export interface LanguageSummary {
+  id: string;
+  name: string;
+  description: string;
+}
+
 export interface StoredMessage {
   id: number;
   role: "user" | "assistant";
@@ -128,6 +134,8 @@ export interface AppState {
   persona_id: string;
   thoughts_display: ThoughtsDisplay;
   cost_display: CostDisplay;
+  language: string;
+  languages: LanguageSummary[];
   spending: SpendingTotals;
   personas: PersonaSummary[];
   max_message_chars: number;
@@ -190,7 +198,7 @@ export function usageUrl(filters: UsageFilters, csv = false, before?: number | n
 }
 export const getUsageCalls = (filters: UsageFilters, before?: number | null, signal?: AbortSignal) => fetch(usageUrl(filters, false, before), { signal: signal ? AbortSignal.any([signal, requestSignal()]) : requestSignal() }).then((r) => json<UsagePage>(r));
 
-export type SettingsPatch = { persona_id?: string; thoughts_display?: ThoughtsDisplay; cost_display?: CostDisplay };
+export type SettingsPatch = { persona_id?: string; thoughts_display?: ThoughtsDisplay; cost_display?: CostDisplay; language?: string };
 export const updateSettings = (patch: SettingsPatch) =>
   fetch("/api/settings", {
     method: "PATCH",

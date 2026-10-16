@@ -156,7 +156,7 @@ export function useConversation() {
 
   const changeSettings = async (patch: SettingsPatch) => {
     if (mutation.current || admission.current) return false;
-    mutation.current = true; setPending("settings"); setNotice(null);
+    mutation.current = true; setPending(patch.language ? "language" : "settings"); setNotice(null);
     loadingVersion.current++; setLoading(false);
     try {
       if (patch.persona_id) await stop();

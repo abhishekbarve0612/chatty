@@ -19,6 +19,10 @@ const initial: AppState = {
   ],
   max_message_chars: 8000, history: { session_gap_minutes: 30, max_retention_hours: 72 },
   cost_display: "reply", spending: noSpending,
+  language: "english", languages: [
+    { id: "english", name: "English", description: "Replies in English." },
+    { id: "hinglish", name: "Hinglish", description: "Hindi and English mixed, in English letters." },
+  ],
 };
 let server: AppState;
 let failSettings: boolean;
@@ -76,6 +80,42 @@ function deliver(index: number, event: Record<string, unknown>) {
 }
 
 describe("notebook conversation", () => {
+  it("saves the server-provided reply language without clearing the conversation or draft", async () => {
+    server.session_id = "s";
+    server.messages = [{ id: 1, role: "user", content: "keep this conversation", thought: null, interrupted: false, created_at: "2026-10-16T10:00:00Z" }];
+    server.languages.push({ id: "future", name: "Another language", description: "An option supplied by the server." });
+    const user = userEvent.setup(); const view = render(<App />);
+    const input = await screen.findByRole("textbox", { name: "Message Mira" });
+    await user.type(input, "keep this draft");
+    await user.click(screen.getByRole("button", { name: "Preferences" }));
+    const choices = screen.getByRole("group", { name: "Reply language" });
+    expect(within(choices).getByRole("radio", { name: /Another language/ })).toBeTruthy();
+    await user.click(within(choices).getByRole("radio", { name: /Hinglish/ }));
+    await waitFor(() => expect((within(choices).getByRole("radio", { name: /Hinglish/ }) as HTMLInputElement).checked).toBe(true));
+    expect(server.language).toBe("hinglish");
+    expect(server.session_id).toBe("s");
+    await user.click(screen.getByRole("button", { name: "Close Preferences" }));
+    expect(screen.getByText("keep this conversation")).toBeTruthy();
+    expect((input as HTMLTextAreaElement).value).toBe("keep this draft");
+    view.unmount(); render(<App />);
+    await screen.findByRole("textbox", { name: "Message Mira" });
+    await user.click(screen.getByRole("button", { name: "Preferences" }));
+    expect((screen.getByRole("radio", { name: /Hinglish/ }) as HTMLInputElement).checked).toBe(true);
+  });
+
+  it("keeps the confirmed language after a failed save and allows retry", async () => {
+    failSettings = true; const user = userEvent.setup(); render(<App />);
+    await screen.findByRole("textbox", { name: "Message Mira" });
+    await user.click(screen.getByRole("button", { name: "Preferences" }));
+    await user.click(screen.getByRole("radio", { name: /Hinglish/ }));
+    await screen.findByText("Couldn't save that preference.");
+    expect((screen.getByRole("radio", { name: /^English/ }) as HTMLInputElement).checked).toBe(true);
+    failSettings = false;
+    await user.click(screen.getByRole("radio", { name: /Hinglish/ }));
+    await waitFor(() => expect((screen.getByRole("radio", { name: /Hinglish/ }) as HTMLInputElement).checked).toBe(true));
+    expect(screen.queryByText("Couldn't save that preference.")).toBeNull();
+  });
+
   it("opens preferences without losing the unsent draft and hides unsupported memory actions", async () => {
     const user = userEvent.setup(); render(<App />);
     const input = await screen.findByRole("textbox", { name: "Message Mira" });

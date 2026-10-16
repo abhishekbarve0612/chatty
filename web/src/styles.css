@@ -188,6 +188,7 @@ h1, h2, h3, p { margin: 0; }
 .display-option strong { font-size: 13px; font-weight: 500; }
 .display-option>span>span { font-size: 12px; color: var(--muted); line-height: 1.5; }
 .display-options:disabled .display-option { cursor: default; opacity: .65; }
+.language-save-status { min-height: 20px; margin: 8px 0 -12px; font-size: 12px; color: var(--muted); }
 .preference-status { margin-top: 10px; }
 .connection-details { font-size: 12px; margin-top: 13px; }
 .connection-details summary { min-height: 32px; padding: 8px 0; cursor: pointer; color: var(--text); }
