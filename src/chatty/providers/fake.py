@@ -41,17 +41,41 @@ class FakeProvider:
     def _improvise(request: SpeakerRequest) -> str:
         last = request.messages[-1].content.strip() if request.messages else ""
         hints = request.volatile_system
+        lines = _HINGLISH if "Language: Hinglish" in request.stable_system else _ENGLISH
         if "real distress" in hints:
-            return (
-                "<pause>(this matters. slow down.)</pause>I'm really glad you told me."
-                "<split>are you safe right now?"
-            )
+            return lines["crisis"]
         if "delicate" in hints:
-            return "<pause>(hm. careful here.)</pause>oh. that's a lot<split>want to talk about it?"
+            return lines["delicate"]
         if "closer" in hints:
             return "<react>👋</react>"
         if "Short message" in hints:
-            return "ha, fair"
+            return lines["short"]
         words = [w for w in last.split() if len(w) > 3]
-        topic = words[-1].strip("?.!,") if words else "that"
-        return f"wait, tell me more about {topic}<split>(fake mode, no model connected)"
+        topic = words[-1].strip("?.!,") if words else lines["that"]
+        return lines["more"].format(topic=topic)
+
+
+_ENGLISH = {
+    "crisis": (
+        "<pause>(this matters. slow down.)</pause>I'm really glad you told me."
+        "<split>are you safe right now?"
+    ),
+    "delicate": "<pause>(hm. careful here.)</pause>oh. that's a lot<split>want to talk about it?",
+    "short": "ha, fair",
+    "that": "that",
+    "more": "wait, tell me more about {topic}<split>(fake mode, no model connected)",
+}
+
+_HINGLISH = {
+    "crisis": (
+        "<pause>(ye serious hai. dhyaan se.)</pause>acha kiya jo tumne bataya."
+        "<split>abhi tum safe ho?"
+    ),
+    "delicate": (
+        "<pause>(hmm. dheere se.)</pause>arre. ye toh bahut hai"
+        "<split>baat karni hai iske baare mein?"
+    ),
+    "short": "haha, sahi",
+    "that": "uske",
+    "more": "ruko, {topic} ke baare mein aur batao<split>(fake mode, koi model connected nahi)",
+}

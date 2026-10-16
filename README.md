@@ -19,6 +19,7 @@ This is the **Phase 0 "vibe" prototype**: the conversation itself, with no long-
 - **Survives refresh and restart.** The current conversation is stored locally in SQLite.
 - **Time awareness.** The character knows the time of day for you and how long it has been since you last talked.
 - **A log of every LLM request, with cost.** Every model call, whether a direct reply or background work, is recorded with its kind, outcome, duration, tokens and estimated cost (never message text). Summaries split direct messages from background jobs, with totals by kind, outcome, model, character and day, plus a paged log, CSV export and a live feed. Every reply also ends with what it cost and the running totals. See the [usage API](docs/api/usage.md).
+- **English or Hinglish.** Pick the reply language app-wide. In Hinglish, characters text in Hindi and English mixed, in English letters, and lean back toward English when you write in English. See the [language API](docs/api/language.md).
 - **"On my mind" notes.** You can seed these by hand to try memory callbacks before automatic memory exists (see below).
 
 ## Run it

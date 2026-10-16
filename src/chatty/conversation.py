@@ -12,6 +12,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from chatty.config import Settings
+from chatty.languages import DEFAULT_LANGUAGE_ID, LANGUAGES, Language
 from chatty.markup import MarkupParser, Piece, render
 from chatty.personas import DEFAULT_PERSONA_ID, PERSONAS, Persona
 from chatty.pricing import UsagePart
@@ -85,12 +86,17 @@ class Conversation:
     async def cost_display(self) -> str:
         return await self._store.get_setting("cost_display") or "reply"
 
+    async def language(self) -> Language:
+        language_id = await self._store.get_setting("language") or DEFAULT_LANGUAGE_ID
+        return LANGUAGES.get(language_id, LANGUAGES[DEFAULT_LANGUAGE_ID])
+
     async def update_settings(
         self,
         *,
         persona_id: str | None = None,
         thoughts_display: str | None = None,
         cost_display: str | None = None,
+        language: str | None = None,
     ) -> None:
         if persona_id is not None and persona_id not in PERSONAS:
             raise TurnRejected("unknown_persona", "No character with that id.", 422)
@@ -98,6 +104,9 @@ class Conversation:
             raise TurnRejected("bad_setting", "thoughts_display must be tap or hidden.", 422)
         if cost_display is not None and cost_display not in COST_DISPLAYS:
             raise TurnRejected("bad_setting", "cost_display must be reply, total or off.", 422)
+        if language is not None and language not in LANGUAGES:
+            choices = ", ".join(LANGUAGES)
+            raise TurnRejected("bad_setting", f"language must be one of: {choices}.", 422)
         async with self._admission:
             if persona_id is not None and persona_id != (await self.persona()).id:
                 await self._cancel_active()
@@ -109,6 +118,9 @@ class Conversation:
                 await self._store.set_setting("thoughts_display", thoughts_display)
             if cost_display is not None:
                 await self._store.set_setting("cost_display", cost_display)
+            if language is not None:
+                # Takes effect from the next reply; the conversation carries on.
+                await self._store.set_setting("language", language)
 
     # sessions
 
@@ -160,6 +172,11 @@ class Conversation:
             "persona_id": persona.id,
             "thoughts_display": await self.thoughts_mode(),
             "cost_display": await self.cost_display(),
+            "language": (await self.language()).id,
+            "languages": [
+                {"id": lang.id, "name": lang.name, "description": lang.description}
+                for lang in LANGUAGES.values()
+            ],
             "spending": await self.spending.totals(session.id if session else None, persona.id),
             "max_message_chars": self._settings.max_message_chars,
             "history": {
@@ -220,7 +237,7 @@ class Conversation:
                 hints=signals.hints,
             )
             request = SpeakerRequest(
-                stable_system=stable_system(persona),
+                stable_system=stable_system(persona, await self.language()),
                 volatile_system=build_volatile(context),
                 messages=history(
                     await self._store.messages(session.id), self._settings.recent_context_chars
