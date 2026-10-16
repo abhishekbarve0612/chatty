@@ -1,11 +1,17 @@
-import { describe, expect, it } from "vitest";
-import { SseParser, type StoredMessage, type TurnEvent } from "./api";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { SseParser, streamTurn, type StoredMessage, type TurnEvent } from "./api";
 import { applyEvent, fromStored, replyItem, userItem } from "./chat";
 import { ReplyPlayer } from "./player";
 
 const frame = (e: object) => `event: x\ndata: ${JSON.stringify(e)}\n\n`;
 
 describe("SseParser", () => {
+  it("handles CRLF delimiters split between chunks", () => {
+    const parser = new SseParser();
+    expect(parser.push('data: {"type":"completed","turn_id":"t","seq":1}\r')).toEqual([]);
+    expect(parser.push('\n\r')).toEqual([]);
+    expect(parser.push('\n')).toEqual([{ type: "completed", turn_id: "t", seq: 1 }]);
+  });
   it("reassembles events split at any point, including inside emoji", () => {
     const text = frame({ type: "text_delta", turn_id: "t", seq: 1, text: "こんにちは🙂" }) +
       frame({ type: "completed", turn_id: "t", seq: 2 });
@@ -28,6 +34,10 @@ const stored = (id: number, role: "user" | "assistant", content: string, thought
 });
 
 describe("fromStored", () => {
+  it("retains real server identity and timestamps for restored messages", () => {
+    const items = fromStored([{ ...stored(17, "user", "hello"), created_at: "2026-10-16T10:00:00Z" }]);
+    expect(items[0]).toMatchObject({ serverId: 17, createdAt: "2026-10-16T10:00:00Z" });
+  });
   it("splits bubbles and turns reactions into tapbacks on the user's message", () => {
     const items = fromStored([
       stored(1, "user", "ok gn"),
@@ -55,7 +65,22 @@ describe("applyEvent", () => {
     ]) items = applyEvent(items, e, "r", "u");
     expect(items[1]).toMatchObject({ thought: "(hm)", thinking: false, bubbles: ["hey"] });
     items = applyEvent(items, ev({ type: "error", code: "declined", message: "no", retryable: false, discard: true }), "r", "u");
-    expect(items[1]).toMatchObject({ status: "error", bubbles: [] });
+    expect(items[1]).toMatchObject({ status: "error", bubbles: [], thought: null });
+  });
+});
+
+describe("streamTurn", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("reports a truncated stream instead of silently completing", async () => {
+    vi.stubGlobal("fetch", async () => new Response(frame({ type: "accepted", turn_id: "t", seq: 1, session_id: "s" }), {
+      headers: { "Content-Type": "text/event-stream" },
+    }));
+    const events: TurnEvent[] = [];
+    await expect(async () => {
+      for await (const event of streamTurn("hello", new AbortController().signal)) events.push(event);
+    }).rejects.toMatchObject({ code: "stream_ended" });
+    expect(events.map((event) => event.type)).toEqual(["accepted"]);
   });
 });
 

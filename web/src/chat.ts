@@ -4,6 +4,8 @@ export type ItemStatus = "done" | "streaming" | "stopped" | "error";
 
 export interface ChatItem {
   key: string;
+  serverId?: number;
+  createdAt: string;
   role: "user" | "assistant";
   bubbles: string[];
   thought: string | null;
@@ -20,7 +22,7 @@ export function fromStored(messages: StoredMessage[]): ChatItem[] {
   const items: ChatItem[] = [];
   for (const m of messages) {
     if (m.role === "user") {
-      items.push(userItem(`m${m.id}`, m.content));
+      items.push({ ...userItem(`m${m.id}`, m.content), serverId: m.id, createdAt: m.created_at });
       continue;
     }
     const reactions = [...m.content.matchAll(REACT)].map((r) => r[1]);
@@ -34,6 +36,8 @@ export function fromStored(messages: StoredMessage[]): ChatItem[] {
     if (!bubbles.length && !m.thought) continue;
     items.push({
       key: `m${m.id}`,
+      serverId: m.id,
+      createdAt: m.created_at,
       role: "assistant",
       bubbles,
       thought: m.thought,
@@ -46,11 +50,11 @@ export function fromStored(messages: StoredMessage[]): ChatItem[] {
 }
 
 export function userItem(key: string, text: string): ChatItem {
-  return { key, role: "user", bubbles: [text], thought: null, thinking: false, reaction: null, status: "done" };
+  return { key, createdAt: new Date().toISOString(), role: "user", bubbles: [text], thought: null, thinking: false, reaction: null, status: "done" };
 }
 
 export function replyItem(key: string): ChatItem {
-  return { key, role: "assistant", bubbles: [], thought: null, thinking: false, reaction: null, status: "streaming" };
+  return { key, createdAt: new Date().toISOString(), role: "assistant", bubbles: [], thought: null, thinking: false, reaction: null, status: "streaming" };
 }
 
 /** Applies one reply event. Pure: returns a new list. */
@@ -81,6 +85,7 @@ export function applyEvent(items: ChatItem[], event: TurnEvent, replyKey: string
           status: "error",
           error: event.message,
           bubbles: event.discard ? [] : item.bubbles,
+          thought: event.discard ? null : item.thought,
         };
       default:
         return item;

@@ -148,8 +148,14 @@ class Store:
         row = await self._run(q)
         return _session(row) if row else None
 
-    async def latest_ended_session(self) -> SessionRow | None:
+    async def latest_ended_session(self, persona_id: str | None = None) -> SessionRow | None:
         def q():
+            if persona_id is not None:
+                return self._conn.execute(
+                    "SELECT * FROM sessions WHERE ended_at IS NOT NULL AND persona_id = ? "
+                    "ORDER BY ended_at DESC LIMIT 1",
+                    (persona_id,),
+                ).fetchone()
             return self._conn.execute(
                 "SELECT * FROM sessions WHERE ended_at IS NOT NULL ORDER BY ended_at DESC LIMIT 1"
             ).fetchone()

@@ -1,0 +1,75 @@
+# Chatty frontend behavior contract
+
+Status: shared-notebook visual direction approved on 2026-10-16; behavioral integration requirements remain grounded in Phase 0 on `main` at `26dcec9`. This document records what implementation must preserve or explicitly change; it does not claim those changes are already shipped. Visual baseline: [DESIGN.md](DESIGN.md).
+
+## Evidence and precedence
+
+1. Current user request: plan the complete frontend UX and integrate the built mechanics.
+2. Accepted [review and proposals](docs/superpowers/specs/2026-10-16-chatty-review-and-proposals.md), especially sections 8, 10, and 14.
+3. Built [Phase 0 scope](docs/superpowers/plans/2026-10-16-chatty-phase0.md).
+4. Verified API and runtime behavior in `src/chatty/app.py`, `conversation.py`, `store.py`, and `web/src/api.ts`.
+
+The older design's RAM-only/refresh-reset policy is superseded. Current transcripts survive refresh/restart and expire after the approved depth-based window. No billing or public-account flow applies. Permanent memory deletion is future backend work and must never be simulated in the frontend.
+
+## Canonical ownership map
+
+| Capability | Existing owner | Proposed shared owner | Contract |
+| --- | --- | --- | --- |
+| HTTP and stream events | `web/src/api.ts` | Same module, split only when useful | Actual Phase 0 endpoints/events; no silent replay |
+| Message reduction | `web/src/chat.ts` | Same module | Pure updates, reactions attach to user message |
+| Reply pacing | `web/src/player.ts` | Same module | One timing owner; cancellation flush matches server-kept text |
+| Chat scroll | App's messages pane | `web/src/conversation/useChatScroll.ts` | Auto-follow near bottom, preserve manual scroll, Jump to latest |
+| Buttons | App-local markup | `web/src/ui/Button.tsx` | Emphasis/intent variants, stable busy geometry, accessible names |
+| Character choice | Native select | `web/src/characters/CharacterPicker.tsx` | Native radios in a drawer/sheet; no custom listbox needed |
+| Preferences | Header toggle | `web/src/preferences/PreferencesPanel.tsx` | Backend-owned tap/hidden preference, rollback on failure |
+| Drawer/dialog | None | `web/src/ui/Drawer.tsx`, `Dialog.tsx` | Wide nonmodal drawer; narrow modal sheet with focus restoration |
+| Feedback | Local notice/meta | `web/src/ui/InlineNotice.tsx`, `Status.tsx` | Inline actionable errors; shared polite status region |
+| Form fields | Composer textarea | `web/src/ui/Field.tsx` | Labels, no native validation bubbles, preserved input on failure |
+| Scrollbars/tokens | `web/src/styles.css` | Same canonical stylesheet | Operable global baseline, stable gutters and forced-colors fallback |
+| Memory CRUD | Not implemented | Future memory service/panels | No live affordance without server capability |
+
+No table-selection, upload, date-picker, account, or payment capability is needed in Phase 0.
+
+## Conversation rules
+
+- Initial load reads `/api/state` and `/api/health`; only current-session messages are restored. A reconnect may re-read state, but must not POST the previous message automatically.
+- Composer remains usable during a reply. Enter sends; Shift+Enter inserts a line break; IME composition cannot submit.
+- Stop is a separate action from Send. New input supersedes the active reply. Disable duplicate admission of the same draft during the immediate submission handoff without blocking genuinely new input.
+- Preserve the real event types: accepted, thought_delta, thought_done, bubble_start, text_delta, reaction, completed, stopped, error. Do not replace them with a generic text-only stream.
+- Typing follows playback activity. Old players cannot change the new reply's typing state. Role/status changes and pending bubbles reserve enough space to avoid distracting jumps.
+- The current backend stores generated/emitted text, not acknowledged rendered prefixes. Stop flushes already queued display events, then accepts the authoritative terminal state. Do not promise that stopping keeps only text visible before the click; prefix acknowledgements are later hardening.
+- Preserve partial replies on ordinary failure; respect `discard` for provider-declined output. Offer reconnection/state reconciliation when delivery is uncertain. A deliberate resend must be clearly identified as a new send, because backend request deduplication is not available.
+- An emoji-only response is a tapback with an accessible label, not an empty assistant bubble.
+- Announce message completion and status changes politely; do not reannounce every token or the entire transcript.
+
+## Asides and character changes
+
+- Tap to see and Hidden are the two supported modes. “A little aside” is a proposed user-facing label for the fictional character cue. Explain this in Preferences; never market it as access to private reasoning.
+- Hiding an aside does not remove stored text or change backend inference behavior. It changes display only.
+- Current persona PATCH changes the voice in the same conversation. It does not create separate histories, and previous message rows have no per-message persona identity. A redesign must not relabel old replies as though the newly selected character wrote them.
+- Recommended product behavior is to end the current conversation before changing characters, and scope any previous-tail context to the same character. That needs a small backend contract change, not just a picker restyle. Until it exists, preserve the current behavior with explicit “Change voice for this conversation” wording or keep switching out of active conversations.
+
+## Session and retention rules
+
+- New conversation calls `/api/conversation/end`; it ends the session and clears the visible active thread. It does not instantly erase the old local transcript. Name this consequence in its explanatory sheet/dialog.
+- Idle closure is server-owned after approximately 30 quiet minutes. Do not show a live expiry countdown from a browser timer.
+- Ended transcripts are retained for roughly 3, 24, or 72 hours depending on depth, capped by server configuration. Current `/api/state` does not expose tier or `retain_until`; exact per-conversation claims need an API addition.
+- No permanent archive rail in this release. A page refresh restores the active conversation, as supported by the backend.
+- Retention details belong in Preferences. Disclose that hosted replies send prompt context to the configured provider; do not claim all processing stays on-device.
+
+## Recovery, responsive layout, and accessibility
+
+- Distinguish Demo replies (fake provider), service unreachable, live model, and interrupted stream. Never label canned demo mode as a connection failure.
+- Settings, Stop, and New conversation receive pending/failure states. Preserve the old confirmed setting if a mutation fails. Keep the draft until a send is admitted or reconcile against server state on ambiguous failure.
+- Chat position and draft survive opening panels. Do not persist drafts in localStorage. Reading upward suspends auto-follow and reveals Jump to latest.
+- Desktop may use a character rail and one contextual drawer. Mobile uses one column with modal sheets. Keep the composer reachable with the virtual keyboard and safe-area insets.
+- Use semantic controls, visible focus, WCAG AA contrast targets, touch-friendly targets, reduced motion, and a readable 16px message baseline. Do not rely on color or hover alone.
+- Modal sheets/dialogs trap focus, isolate background content, support Escape, and restore trigger focus. Nonmodal desktop drawers do not pretend to trap focus.
+
+## Future memory surface
+
+Ship lists before the graph: People, Topics, Episodes, and Threads, each with readable details. Show vivid/hazy/faint in text, not opacity alone. The graph is an alternative navigation view with a list equivalent and keyboard access.
+
+Edit/pin/forget/disable, character canon, boundaries, and “Why this came up” depend on verified future APIs and provenance. Association strength is not calibrated factual confidence. Do not display fake explanations or infer memory use from response wording alone.
+
+Search terms and memory text remain out of shareable URLs and analytics. Search clear is immediate and IME-safe. Future irreversible forgetting requires explicit scope/consequence, immediate cache invalidation, and no false Undo.
