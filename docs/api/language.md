@@ -33,6 +33,6 @@ To change it, call `PATCH /api/settings` with `{ "language": "hinglish" }`. An u
 
 - **Cost.** The language is part of the cached part of the prompt, so the first reply after a switch re-caches it. That costs about as much as the first reply of a conversation. Later replies are back to normal.
 - **Safety and tone signals** recognise common Hinglish whatever the setting. Distress phrases like "jeene ka mann nahi" take the same careful path as English ones, and sign-offs like "chalo theek hai gn" are treated as closers.
-- **Gender.** Hindi verbs are gendered. In Hinglish the character avoids gendered forms about you until you've shown which you use. A character uses neutral phrasings for itself unless `HINDI_SELF` in `src/chatty/languages.py` gives it feminine or masculine forms.
+- **Gender.** Hindi verbs are gendered. In Hinglish the character avoids gendered forms about you until you've shown which you use. A character uses neutral phrasings for itself unless its `hindi_self` (in `src/chatty/personas.py`) is `feminine` or `masculine`.
 - **Demo mode** (no API key) answers in a little canned Hinglish too, so the setting can be tried offline.
-- **Characters.** A character needs nothing per language. Its English examples set its personality, and the language rules carry that voice into Hinglish.
+- **Characters.** A character needs nothing per language: its English examples set its personality, and the language rules carry that voice into Hinglish. A character can also carry its own `hinglish` voice (voice notes, thought style and examples), which replaces the generic Hinglish texture and its English examples in Hinglish mode.

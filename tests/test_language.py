@@ -119,3 +119,24 @@ async def test_http_language_setting(settings):
             assert r.status_code == 200 and r.json()["language"] == "hinglish"
             r = await client.patch("/api/settings", json={"language": "french"})
             assert r.status_code == 422
+
+
+def test_character_with_its_own_hinglish_voice_uses_it():
+    from chatty.personas import Example, HinglishVoice
+
+    own = ANY.model_copy(
+        update={
+            "hindi_self": "feminine",
+            "hinglish": HinglishVoice(
+                voice=["bolti kam, notice zyada"],
+                thought_style="like '(hmm. ruko.)'",
+                examples=[Example(user="kya haal?", reply="theek. tum batao")],
+            ),
+        }
+    )
+    hinglish = stable_system(own, HINGLISH)
+    assert "bolti kam, notice zyada" in hinglish and "you: theek. tum batao" in hinglish
+    assert "(hmm. ruko.)" in hinglish and "main thak gayi" in hinglish
+    assert "Your examples below are in English" not in hinglish
+    english = stable_system(own, ENGLISH)
+    assert "theek. tum batao" not in english and ANY.examples[0].reply in english

@@ -5,11 +5,20 @@ from typing import Literal
 from pydantic import BaseModel
 
 PauseTendency = Literal["low", "medium", "high"]
+HindiSelf = Literal["feminine", "masculine", "neutral"]
 
 
 class Example(BaseModel):
     user: str
     reply: str
+
+
+class HinglishVoice(BaseModel):
+    """How the character sounds when texting in Hinglish (Hindi and English, Roman letters)."""
+
+    voice: list[str]
+    thought_style: str
+    examples: list[Example]
 
 
 class Persona(BaseModel):
@@ -26,6 +35,9 @@ class Persona(BaseModel):
     recall_style: str
     pause_tendency: PauseTendency
     examples: list[Example]
+    # Grammatical gender the character uses for itself in Hindi.
+    hindi_self: HindiSelf = "neutral"
+    hinglish: HinglishVoice | None = None
 
     @property
     def max_pauses_per_10_turns(self) -> int:

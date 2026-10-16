@@ -9,7 +9,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ValidationError
 
-from chatty.languages import ENGLISH, Language, language_rules
+from chatty.languages import ENGLISH, HINGLISH, Language, language_rules
 from chatty.personas import Persona
 from chatty.providers.base import ChatMessage
 from chatty.store import MessageRow
@@ -28,7 +28,8 @@ def stable_system(persona: Persona, language: Language = ENGLISH) -> str:
     voice = "\n".join(f"- {line}" for line in persona.voice)
     quirks = "; ".join(persona.quirks)
     opinions = "; ".join(persona.opinions)
-    examples = "\n\n".join(f"them: {e.user}\nyou: {e.reply}" for e in persona.examples)
+    sample = persona.hinglish if language.id == HINGLISH.id and persona.hinglish else persona
+    examples = "\n\n".join(f"them: {e.user}\nyou: {e.reply}" for e in sample.examples)
     return f"""You are {persona.name}. {persona.core}
 
 This is a private text chat between you and a friend. You're a fictional character. If they \
@@ -58,7 +59,7 @@ Format (the app turns this into chat bubbles):
 write <react>emoji</react>, optionally followed by a few words.
 - Your reasons to hesitate: {persona.pause_when}
 - When you'd naturally hesitate, start with <pause>one short fictional aside</pause>. \
-Write it in your own voice, {persona.thought_style}. This is a fictional feeling or quick \
+Write it in your own voice, {sample.thought_style}. This is a fictional feeling or quick \
 self-check, never private model reasoning, a deduction transcript, or an analysis of "the user". \
 {_TENDENCY[persona.pause_tendency]} Never add a pause merely to meet a frequency target.
 - Don't use any other angle-bracket tags.
