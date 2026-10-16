@@ -1,7 +1,7 @@
 # Chatty: first-release design
 
 Date: 2026-10-16
-Status: approved direction, including the topic/episode memory map agreed on 2026-10-16; implementation has not started.
+Status: approved direction, including the topic/episode memory map agreed on 2026-10-16. Amended by [the review and proposals](2026-10-16-chatty-review-and-proposals.md), which wins where the two disagree (notably: transcripts persist for a depth-based window, consolidation happens at conversation end, and the build is vibe-first).
 
 ## 1. Purpose and agreed requirements
 

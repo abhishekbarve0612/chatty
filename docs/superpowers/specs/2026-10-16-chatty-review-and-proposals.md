@@ -1,7 +1,7 @@
 # Chatty: plan review and proposals
 
 Date: 2026-10-16
-Status: proposal for discussion. Nothing here replaces the [design spec](2026-10-16-chatty-design.md) or the [implementation plan](../plans/2026-10-16-chatty-implementation.md) until we agree on it. Open questions are listed in section 14.
+Status: **accepted 2026-10-16**, with the decisions recorded in section 14. Where this document and the [design spec](2026-10-16-chatty-design.md) disagree, this document wins. The build order in section 10 replaces the task order of the [original implementation plan](../plans/2026-10-16-chatty-implementation.md), whose test lists move into Phases 1 and 4. Phase 0 is planned in [2026-10-16-chatty-phase0.md](../plans/2026-10-16-chatty-phase0.md).
 
 ## 1. The vision, restated
 
@@ -293,12 +293,12 @@ Model notes:
 - **Embeddings:** local.
 - **Choosing:** pick the speaker by blind vibe comparison in Phase 0, not by benchmarks.
 
-## 14. Open questions
+## 14. Decisions (2026-10-16)
 
-1. **Short-term transcript.** Should today's conversation survive a refresh (TTL ≤ 24 h, deleted after consolidation)? *Recommend yes.*
-2. **Hesitation display default.** Always shown when it happens, shown on tap, or hidden?
-3. **Character life beats.** Are you OK with them in v1.5 (fictional, toggleable)?
-4. **Embeddings.** Local model (private, a bit more setup) or a provider API (simpler)? *Recommend local.*
-5. **Default persona(s).** Which 2–3 presets should ship first?
-6. **Proactive messages.** Should the character ever double-text in an open session? *Recommend later, off by default.*
-7. **Build order.** Are you OK with the vibe-first resequencing in section 10?
+1. **Short-term transcript.** It survives refresh and restart. Instead of a fixed 24 hours, its retention depends on how deep the conversation was: message count, how much the user wrote, delicate moments, and hesitations. The tiers are light ≈ 3 h, medium ≈ 24 h, and deep ≈ 72 h, capped by configuration. Once consolidation exists (Phase 1), the transcript is consolidated at conversation end, and the window only controls how long the verbatim version stays vivid.
+2. **Hesitation.** It is triggered by the moment, not by schedule: delicate, awkward, emotional or tender situations, and problems that seem odd and have no immediate answer. How readily it happens depends on the personality (`pause_tendency` low/medium/high, plus a per-personality pause budget). Display has two modes behind one easy toggle: **tap to see** (default) and **hidden**.
+3. **Character life beats.** Approved for a later phase (Phase 5).
+4. **Memory search.** Both a local embedding model and a provider API sit behind one interface. We start with local.
+5. **Personas.** Two or three common personalities ship first: Mira (warm), Jules (dry wit), and Sam (thoughtful, candid).
+6. **Proactive double texts.** Later, off by default.
+7. **Build order.** Vibe first, as in section 10.

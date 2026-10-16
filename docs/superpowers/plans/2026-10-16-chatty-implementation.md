@@ -1,5 +1,7 @@
 # Chatty Implementation Plan
 
+> **Reordered 2026-10-16.** The build now follows the phases in [the review and proposals](../specs/2026-10-16-chatty-review-and-proposals.md#10-revised-build-sequence-vibe-first-harden-second). Phase 0 is in [2026-10-16-chatty-phase0.md](2026-10-16-chatty-phase0.md). The tasks and test lists below remain the reference for Phase 1 (memory: Tasks 3, 6, 7, 8, 9) and Phase 4 (hardening: Tasks 4, 5, 12).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Build a local text companion with streamed replies, selective episode memory, a topic map, and unfinished-story follow-ups.
