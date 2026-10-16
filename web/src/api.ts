@@ -21,6 +21,8 @@ export interface AppState {
   persona_id: string;
   thoughts_display: ThoughtsDisplay;
   personas: PersonaSummary[];
+  max_message_chars: number;
+  history: { session_gap_minutes: number; max_retention_hours: number };
 }
 
 export interface Health {
@@ -65,28 +67,30 @@ async function json<T>(response: Response): Promise<T> {
   return response.json() as Promise<T>;
 }
 
-export const getHealth = () => fetch("/api/health").then((r) => json<Health>(r));
-export const getState = () => fetch("/api/state").then((r) => json<AppState>(r));
+const requestSignal = () => AbortSignal.timeout(15_000);
+export const getHealth = () => fetch("/api/health", { signal: requestSignal() }).then((r) => json<Health>(r));
+export const getState = () => fetch("/api/state", { signal: requestSignal() }).then((r) => json<AppState>(r));
 
 export const updateSettings = (patch: { persona_id?: string; thoughts_display?: ThoughtsDisplay }) =>
   fetch("/api/settings", {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(patch),
+    signal: requestSignal(),
   }).then((r) => json<AppState>(r));
 
 export const endConversation = () =>
-  fetch("/api/conversation/end", { method: "POST" }).then((r) => json<AppState>(r));
+  fetch("/api/conversation/end", { method: "POST", signal: requestSignal() }).then((r) => json<AppState>(r));
 
 export const stopTurn = (turnId: string) =>
-  fetch(`/api/turns/${turnId}/stop`, { method: "POST" }).then((r) => json<{ stopped: boolean }>(r));
+  fetch(`/api/turns/${turnId}/stop`, { method: "POST", signal: requestSignal() }).then((r) => json<{ stopped: boolean }>(r));
 
 /** Parses server-sent events from arbitrary text chunks. */
 export class SseParser {
   private buffer = "";
 
   push(chunk: string): TurnEvent[] {
-    this.buffer += chunk.replace(/\r\n/g, "\n");
+    this.buffer = (this.buffer + chunk).replace(/\r\n/g, "\n");
     const events: TurnEvent[] = [];
     let boundary: number;
     while ((boundary = this.buffer.indexOf("\n\n")) !== -1) {
@@ -111,13 +115,23 @@ export async function* streamTurn(message: string, signal: AbortSignal): AsyncGe
     body: JSON.stringify({ message }),
     signal,
   });
-  if (!response.ok || !response.body) await json(response);
-  const reader = response.body!.getReader();
+  if (!response.ok) await json(response);
+  if (!response.body) throw new ApiError("stream_ended", "The reply connection ended. Reconnect to check the conversation.");
+  const reader = response.body.getReader();
   const decoder = new TextDecoder();
   const parser = new SseParser();
-  for (;;) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    for (const event of parser.push(decoder.decode(value, { stream: true }))) yield event;
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      for (const event of parser.push(decoder.decode(value, { stream: true }))) {
+        yield event;
+        if (["completed", "stopped", "error"].includes(event.type)) return;
+      }
+    }
+    throw new ApiError("stream_ended", "The connection dropped before the reply finished. Reconnect to check what was saved.");
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
   }
 }

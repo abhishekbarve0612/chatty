@@ -1,0 +1,189 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import App from "./App";
+import type { AppState } from "./api";
+
+const initial: AppState = {
+  session_id: null, messages: [], persona_id: "mira", thoughts_display: "tap",
+  personas: [
+    { id: "mira", name: "Mira", tagline: "Warm, easygoing" },
+    { id: "jules", name: "Jules", tagline: "Dry wit" },
+    { id: "sam", name: "Sam", tagline: "Thoughtful and candid" },
+  ],
+  max_message_chars: 8000, history: { session_gap_minutes: 30, max_retention_hours: 72 },
+};
+let server: AppState;
+let failSettings: boolean;
+let failSend: boolean;
+let failEnd: boolean;
+let held: boolean;
+let streams: ReadableStreamDefaultController<Uint8Array>[];
+let sent: string[];
+const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
+beforeEach(() => {
+  server = structuredClone(initial); failSettings = false; failSend = false; failEnd = false; held = false; streams = []; sent = [];
+  vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+  HTMLElement.prototype.scrollIntoView = vi.fn();
+  vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+    if (url === "/api/health") return json({ ok: true, provider: "fake", model: null });
+    if (url === "/api/state") return json(server);
+    if (url === "/api/settings") {
+      if (failSettings) return json({ code: "settings_failed", message: "Couldn't save that preference." }, 500);
+      const patch = JSON.parse(String(init?.body));
+      if (patch.persona_id && patch.persona_id !== server.persona_id) server.messages = [];
+      server = { ...server, ...patch };
+      return json(server);
+    }
+    if (url === "/api/conversation/end") {
+      if (failEnd) return json({ code: "end_failed", message: "Couldn't start a fresh page." }, 500);
+      server.messages = []; server.session_id = null; return json(server);
+    }
+    if (url === "/api/turns") {
+      const { message } = JSON.parse(String(init?.body)); sent.push(message);
+      if (failSend) return json({ code: "message_too_long", message: "That message is too long." }, 413);
+      if (held) return new Response(new ReadableStream<Uint8Array>({ start(controller) { streams.push(controller); } }), { headers: { "Content-Type": "text/event-stream" } });
+      const events = [
+        { type: "accepted", session_id: "s" },
+        { type: "thought_delta", text: "a gentle moment." },
+        { type: "thought_done" }, { type: "bubble_start" },
+        { type: "text_delta", text: "I'm listening." }, { type: "completed" },
+      ];
+      return new Response(events.map((event, i) => `data: ${JSON.stringify({ turn_id: "t", seq: i + 1, ...event })}\n\n`).join(""), {
+        headers: { "Content-Type": "text/event-stream" },
+      });
+    }
+    if (url.includes("/stop")) { if (held) deliver(streams.length - 1, { type: "stopped" }); return json({ stopped: true }); }
+    throw new Error(`Unexpected request: ${url}`);
+  });
+});
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+function deliver(index: number, event: Record<string, unknown>) {
+  streams[index].enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ turn_id: `t${index}`, seq: 1, ...event })}\n\n`));
+}
+
+describe("notebook conversation", () => {
+  it("opens preferences without losing the unsent draft and hides unsupported memory actions", async () => {
+    const user = userEvent.setup(); render(<App />);
+    const input = await screen.findByRole("textbox", { name: "Message Mira" });
+    await user.type(input, "something to say");
+    await user.click(screen.getByRole("button", { name: "Preferences" }));
+    expect(screen.getByRole("dialog", { name: "Preferences" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Forget memory" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Close Preferences" }));
+    expect((screen.getByRole("textbox", { name: "Message Mira" }) as HTMLTextAreaElement).value).toBe("something to say");
+  });
+
+  it("sends real stream events and expands the optional character aside", async () => {
+    const user = userEvent.setup(); render(<App />);
+    await user.type(await screen.findByRole("textbox", { name: "Message Mira" }), "today was a lot");
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+    expect(await screen.findByText("I'm listening.")).toBeTruthy();
+    await user.click(await screen.findByRole("button", { name: "A little aside" }));
+    expect(screen.getByText("a gentle moment.")).toBeTruthy();
+    expect(sent).toEqual(["today was a lot"]);
+  });
+
+  it("preserves the draft when a send is rejected", async () => {
+    failSend = true; const user = userEvent.setup(); render(<App />);
+    const input = await screen.findByRole("textbox", { name: "Message Mira" });
+    await user.type(input, "don't lose this");
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+    await screen.findByText("That message is too long.");
+    expect((input as HTMLTextAreaElement).value).toBe("don't lose this");
+  });
+
+  it("keeps the confirmed display preference on a settings error", async () => {
+    failSettings = true; const user = userEvent.setup(); render(<App />);
+    await screen.findByRole("textbox", { name: "Message Mira" });
+    await user.click(screen.getByRole("button", { name: "Preferences" }));
+    await user.click(screen.getByRole("radio", { name: /Hidden/ }));
+    await screen.findByText("Couldn't save that preference.");
+    expect((screen.getByRole("radio", { name: /Tap to see/ }) as HTMLInputElement).checked).toBe(true);
+  });
+
+  it("requires confirmation before ending a populated conversation to switch characters", async () => {
+    server.session_id = "s";
+    server.messages = [{ id: 1, role: "user", content: "keep this here", thought: null, interrupted: false, created_at: "2026-10-16T10:00:00Z" }];
+    const user = userEvent.setup(); render(<App />);
+    await screen.findByText("keep this here");
+    await user.click(screen.getByRole("button", { name: /Talk with Jules/ }));
+    const dialog = screen.getByRole("dialog", { name: "Talk with Jules?" });
+    expect(screen.getByText("keep this here")).toBeTruthy();
+    await user.click(within(dialog).getByRole("button", { name: "Start with Jules" }));
+    await screen.findByRole("textbox", { name: "Message Jules" });
+    expect(screen.queryByText("keep this here")).toBeNull();
+  });
+
+  it("does not submit Enter during IME composition", async () => {
+    render(<App />); const input = await screen.findByRole("textbox", { name: "Message Mira" });
+    fireEvent.change(input, { target: { value: "こんにちは" } });
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    await waitFor(() => expect(sent).toEqual([]));
+    expect((input as HTMLTextAreaElement).value).toBe("こんにちは");
+  });
+
+  it("counts emoji the same way as the backend character limit", async () => {
+    server.max_message_chars = 2;
+    render(<App />);
+    const input = await screen.findByRole("textbox", { name: "Message Mira" });
+    fireEvent.change(input, { target: { value: "🙂🙂" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    await waitFor(() => expect(sent).toEqual(["🙂🙂"]));
+  });
+
+  it("starts a fresh page when the server opens a new idle session", async () => {
+    server.session_id = "expired-session";
+    server.messages = [{ id: 1, role: "user", content: "yesterday's page", thought: null, interrupted: false, created_at: "2026-10-15T10:00:00Z" }];
+    const user = userEvent.setup(); render(<App />);
+    await user.type(await screen.findByRole("textbox", { name: "Message Mira" }), "a new day");
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+    await screen.findByText("I'm listening.");
+    expect(screen.queryByText("yesterday's page")).toBeNull();
+    expect(screen.getByText("a new day")).toBeTruthy();
+  });
+
+  it("keeps an interrupted partial reply and leaves the composer ready", async () => {
+    held = true; const user = userEvent.setup(); render(<App />);
+    await user.type(await screen.findByRole("textbox", { name: "Message Mira" }), "tell me more");
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+    deliver(0, { type: "accepted", session_id: "s" });
+    deliver(0, { type: "bubble_start" }); deliver(0, { type: "text_delta", text: "a partial reply" });
+    await screen.findByText("a partial reply");
+    await user.click(screen.getByRole("button", { name: "Stop reply" }));
+    await screen.findByText("You interrupted this reply.");
+    expect(screen.getByText("a partial reply")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Stop reply" })).toBeNull();
+    await user.type(screen.getByRole("textbox", { name: "Message Mira" }), "next thought");
+    expect((screen.getByRole("button", { name: "Send message" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("does not let a superseded reply clear the active reply state", async () => {
+    held = true; const user = userEvent.setup(); render(<App />);
+    const input = await screen.findByRole("textbox", { name: "Message Mira" });
+    await user.type(input, "first thought"); await user.click(screen.getByRole("button", { name: "Send message" }));
+    deliver(0, { type: "accepted", session_id: "s" });
+    await waitFor(() => expect((input as HTMLTextAreaElement).value).toBe(""));
+    await user.type(input, "second thought"); await user.click(screen.getByRole("button", { name: "Send message" }));
+    deliver(1, { type: "accepted", session_id: "s" }); deliver(0, { type: "stopped" });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Stop reply" })).toBeTruthy());
+    deliver(1, { type: "bubble_start" }); deliver(1, { type: "text_delta", text: "the new reply" }); deliver(1, { type: "completed" });
+    await screen.findByText("the new reply");
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Stop reply" })).toBeNull());
+    expect(sent).toEqual(["first thought", "second thought"]);
+  });
+
+  it("preserves the conversation and draft when starting a new page fails", async () => {
+    failEnd = true; server.session_id = "s";
+    server.messages = [{ id: 1, role: "user", content: "keep this page", thought: null, interrupted: false, created_at: "2026-10-16T10:00:00Z" }];
+    const user = userEvent.setup(); render(<App />);
+    const input = await screen.findByRole("textbox", { name: "Message Mira" });
+    await user.type(input, "keep this draft");
+    await user.click(screen.getByRole("button", { name: "Start a new conversation" }));
+    await user.click(screen.getByRole("button", { name: "Start new conversation" }));
+    await screen.findByText("Couldn't start a fresh page.");
+    expect(screen.getByText("keep this page")).toBeTruthy();
+    expect((input as HTMLTextAreaElement).value).toBe("keep this draft");
+  });
+});

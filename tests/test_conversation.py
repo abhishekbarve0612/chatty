@@ -169,3 +169,49 @@ async def test_http_stream_and_settings(settings):
 
             state = (await client.get("/api/state")).json()
             assert state["messages"][1]["content"] == "<react>👋</react>"
+
+
+async def test_switching_persona_ends_session_and_does_not_share_previous_tail(
+    settings, store, clock
+):
+    provider = FakeProvider(["Mira-only answer", "Jules-only answer"], chunk_delay=0)
+    conv = Conversation(settings, store, provider, clock=clock)
+    await collect(await conv.start_turn("private bakery discussion"))
+    old_session = (await conv.snapshot())["session_id"]
+
+    await conv.update_settings(persona_id="jules")
+    switched = await conv.snapshot()
+    assert switched["messages"] == []
+    assert switched["session_id"] is None
+    assert (await store.get_session(old_session)).ended_at is not None
+
+    await collect(await conv.start_turn("hello Jules"))
+    assert "private bakery discussion" not in provider.requests[-1].volatile_system
+    assert "Mira-only answer" not in provider.requests[-1].volatile_system
+
+
+async def test_same_persona_or_display_change_keeps_conversation(settings, store, clock):
+    conv = Conversation(settings, store, FakeProvider(["hello"], chunk_delay=0), clock=clock)
+    await collect(await conv.start_turn("hi"))
+    old_session = (await conv.snapshot())["session_id"]
+    await conv.update_settings(persona_id="mira", thoughts_display="hidden")
+    snap = await conv.snapshot()
+    assert snap["session_id"] == old_session
+    assert len(snap["messages"]) == 2
+
+
+async def test_invalid_settings_patch_makes_no_partial_change(settings, store, clock):
+    conv = Conversation(settings, store, FakeProvider(chunk_delay=0), clock=clock)
+    with pytest.raises(TurnRejected):
+        await conv.update_settings(persona_id="jules", thoughts_display="invalid")
+    assert (await conv.persona()).id == "mira"
+
+
+async def test_state_exposes_configured_frontend_limits(settings, store, clock):
+    conv = Conversation(settings, store, FakeProvider(chunk_delay=0), clock=clock)
+    snap = await conv.snapshot()
+    assert snap["max_message_chars"] == settings.max_message_chars
+    assert snap["history"] == {
+        "session_gap_minutes": settings.session_gap_minutes,
+        "max_retention_hours": settings.max_retention_hours,
+    }

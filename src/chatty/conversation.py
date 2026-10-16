@@ -80,14 +80,19 @@ class Conversation:
     async def update_settings(
         self, *, persona_id: str | None = None, thoughts_display: str | None = None
     ) -> None:
-        if persona_id is not None:
-            if persona_id not in PERSONAS:
-                raise TurnRejected("unknown_persona", "No character with that id.", 422)
-            await self._store.set_setting("persona_id", persona_id)
-        if thoughts_display is not None:
-            if thoughts_display not in THOUGHT_MODES:
-                raise TurnRejected("bad_setting", "thoughts_display must be tap or hidden.", 422)
-            await self._store.set_setting("thoughts_display", thoughts_display)
+        if persona_id is not None and persona_id not in PERSONAS:
+            raise TurnRejected("unknown_persona", "No character with that id.", 422)
+        if thoughts_display is not None and thoughts_display not in THOUGHT_MODES:
+            raise TurnRejected("bad_setting", "thoughts_display must be tap or hidden.", 422)
+        async with self._admission:
+            if persona_id is not None and persona_id != (await self.persona()).id:
+                await self._cancel_active()
+                session = await self._store.active_session()
+                if session is not None:
+                    await self._end(session)
+                await self._store.set_setting("persona_id", persona_id)
+            if thoughts_display is not None:
+                await self._store.set_setting("thoughts_display", thoughts_display)
 
     # sessions
 
@@ -137,6 +142,11 @@ class Conversation:
             "messages": [_public_message(r) for r in rows],
             "persona_id": persona.id,
             "thoughts_display": await self.thoughts_mode(),
+            "max_message_chars": self._settings.max_message_chars,
+            "history": {
+                "session_gap_minutes": self._settings.session_gap_minutes,
+                "max_retention_hours": self._settings.max_retention_hours,
+            },
             "personas": [
                 {"id": p.id, "name": p.name, "tagline": p.tagline} for p in PERSONAS.values()
             ],
@@ -161,7 +171,7 @@ class Conversation:
             now = self._clock()
             persona = await self.persona()
             session = await self._current_session(now)
-            previous = None if session else await self._store.latest_ended_session()
+            previous = None if session else await self._store.latest_ended_session(persona.id)
             if session is None:
                 session = await self._store.open_session(uuid.uuid4().hex, persona.id, now)
 

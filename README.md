@@ -8,12 +8,13 @@ This is the **Phase 0 "vibe" prototype**: the conversation itself, with no long-
 
 - **Streamed replies** that can arrive as several short chat bubbles, with typing pauses between them.
 - **Emoji reactions.** "ok gn" can get a 🌙 on your message instead of a reply.
-- **Visible hesitation.** In delicate, awkward, emotional, or puzzling moments, the character may pause with a short in-character thought. In the header you can choose 💭 *Tap to see* (a small icon you can expand) or *Hidden*. How often it pauses depends on the personality.
+- **Folded character asides.** A fictional cue can appear as *A little aside*. Unfold it inline, or choose *Hidden* in Preferences. How often it pauses depends on the personality.
+- **A shared notebook UI.** Portraits, paper notes, a conversation margin, and sticker reactions. Phone-sized screens use character and preference sheets. Reading older messages pauses auto-follow and offers *Jump to latest*.
 - **Three characters:**
   - Mira: warm, easygoing.
   - Jules: dry wit.
   - Sam: thoughtful, candid, pauses most.
-- **Interruptions.** Sending a new message cuts off the current reply, and *Stop* keeps only what was already shown.
+- **Interruptions.** Sending a new message cuts off the current reply. Separate *Stop* flushes already received events and keeps the server's partial reply; generated text may briefly catch up with the screen.
 - **Conversations that fade by depth.** A conversation ends after 30 quiet minutes. How long its transcript is kept afterwards depends on how deep it was: about 3 hours for a quick hello, 24 hours for a longer chat, up to 72 hours for a long heartfelt talk. Within that window, the next conversation knows roughly how the last one ended.
 - **Survives refresh and restart.** The current conversation is stored locally in SQLite.
 - **Time awareness.** The character knows the time of day for you and how long it has been since you last talked.
@@ -21,7 +22,7 @@ This is the **Phase 0 "vibe" prototype**: the conversation itself, with no long-
 
 ## Run it
 
-Requirements: Python 3.12+ with [uv](https://docs.astral.sh/uv/), and Node 20+.
+Requirements: Python 3.12+ with [uv](https://docs.astral.sh/uv/), and Node 20.19+, 22.12+, or a current supported release.
 
 ```bash
 uv sync
@@ -41,6 +42,12 @@ CHATTY_PROVIDER=anthropic uv run python -m chatty
 `CHATTY_MODEL` picks the speaker model. The default is `claude-opus-5-5` at low effort. `claude-haiku-5-5` is much cheaper and faster, and is worth comparing for chat. Server-side refusal fallback is on for models that support it (`CHATTY_FALLBACKS=false` turns it off).
 
 For frontend development with hot reload, run the backend as above and `npm --prefix web run dev` (it proxies `/api` to port 8000).
+
+### Try the notebook
+
+Send a longer message for a split reply, a message containing “anxious” for an aside, or “ok gn” for a sticker reaction. These examples work with the offline provider. Try Stop while a reply arrives, type a new message to interrupt, and refresh to restore the active session. Switching character opens a fresh session and asks before clearing a populated page or draft.
+
+Enter sends, Shift+Enter adds a line, and IME composition does not send prematurely. Preferences saves the aside display setting on the server. Failed sends preserve the draft; Reconnect fetches saved state and never silently resends. Demo mode tests mechanics, not model quality. Long-term memory controls will arrive with their backend.
 
 ### Seeding "on my mind" notes
 

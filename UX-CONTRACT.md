@@ -1,6 +1,6 @@
 # Chatty frontend behavior contract
 
-Status: shared-notebook visual direction approved on 2026-10-16; behavioral integration requirements remain grounded in Phase 0 on `main` at `26dcec9`. This document records what implementation must preserve or explicitly change; it does not claim those changes are already shipped. Visual baseline: [DESIGN.md](DESIGN.md).
+Status: shared-notebook direction implemented on `codex/notebook-ui`, based on Phase 0 at `26dcec9`. Runtime owners and integration changes are recorded below. Visual system: [DESIGN.md](DESIGN.md).
 
 ## Evidence and precedence
 
@@ -13,22 +13,29 @@ The older design's RAM-only/refresh-reset policy is superseded. Current transcri
 
 ## Canonical ownership map
 
-| Capability | Existing owner | Proposed shared owner | Contract |
+| Capability | Original owner | Current shared owner | Contract |
 | --- | --- | --- | --- |
 | HTTP and stream events | `web/src/api.ts` | Same module, split only when useful | Actual Phase 0 endpoints/events; no silent replay |
 | Message reduction | `web/src/chat.ts` | Same module | Pure updates, reactions attach to user message |
 | Reply pacing | `web/src/player.ts` | Same module | One timing owner; cancellation flush matches server-kept text |
-| Chat scroll | App's messages pane | `web/src/conversation/useChatScroll.ts` | Auto-follow near bottom, preserve manual scroll, Jump to latest |
+| Chat scroll | App's messages pane | `web/src/App.tsx` | Auto-follow near bottom, preserve manual scroll, Jump to latest |
 | Buttons | App-local markup | `web/src/ui/Button.tsx` | Emphasis/intent variants, stable busy geometry, accessible names |
-| Character choice | Native select | `web/src/characters/CharacterPicker.tsx` | Native radios in a drawer/sheet; no custom listbox needed |
-| Preferences | Header toggle | `web/src/preferences/PreferencesPanel.tsx` | Backend-owned tap/hidden preference, rollback on failure |
-| Drawer/dialog | None | `web/src/ui/Drawer.tsx`, `Dialog.tsx` | Wide nonmodal drawer; narrow modal sheet with focus restoration |
-| Feedback | Local notice/meta | `web/src/ui/InlineNotice.tsx`, `Status.tsx` | Inline actionable errors; shared polite status region |
-| Form fields | Composer textarea | `web/src/ui/Field.tsx` | Labels, no native validation bubbles, preserved input on failure |
+| Character choice | Native select | `web/src/preferences/Preferences.tsx` | Native action buttons with pressed state and confirmation; no custom listbox |
+| Preferences | Header toggle | `web/src/preferences/Preferences.tsx` | Backend-owned native tap/hidden radios, confirmed state on failure |
+| Drawer/dialog | None | `web/src/ui/Dialog.tsx` | Native modal right/bottom sheets and confirmation dialogs with focus restoration |
+| Feedback | Local notice/meta | `web/src/ui/InlineNotice.tsx`, `App.tsx` | Inline actionable errors; shared polite status region |
+| Form fields | Composer textarea | `web/src/App.tsx` | Labels, no native validation bubbles, preserved input on failure |
 | Scrollbars/tokens | `web/src/styles.css` | Same canonical stylesheet | Operable global baseline, stable gutters and forced-colors fallback |
 | Memory CRUD | Not implemented | Future memory service/panels | No live affordance without server capability |
 
 No table-selection, upload, date-picker, account, or payment capability is needed in Phase 0.
+
+### Primitive audit map
+
+| Capability | Canonical owner | Source of truth | Allowed variants | Verification |
+| --- | --- | --- | --- | --- |
+| Form | `web/src/App.tsx` | Server max_message_chars; useConversation admission | Auto-growing textarea; native preferences radios | App interaction tests, IME and browser keyboard checks |
+| Scrollbar | `web/src/styles.css` | Shared CSS scrollbar properties | Message pane and dialog body, forced-colors system fallback | Desktop/mobile scroll and Jump to latest browser checks |
 
 ## Conversation rules
 
@@ -46,8 +53,8 @@ No table-selection, upload, date-picker, account, or payment capability is neede
 
 - Tap to see and Hidden are the two supported modes. “A little aside” is a proposed user-facing label for the fictional character cue. Explain this in Preferences; never market it as access to private reasoning.
 - Hiding an aside does not remove stored text or change backend inference behavior. It changes display only.
-- Current persona PATCH changes the voice in the same conversation. It does not create separate histories, and previous message rows have no per-message persona identity. A redesign must not relabel old replies as though the newly selected character wrote them.
-- Recommended product behavior is to end the current conversation before changing characters, and scope any previous-tail context to the same character. That needs a small backend contract change, not just a picker restyle. Until it exists, preserve the current behavior with explicit “Change voice for this conversation” wording or keep switching out of active conversations.
+- Persona PATCH now atomically cancels the active turn, ends the session, and changes character. Previous-tail context is scoped to that character. Same-persona/display patches preserve the session. Invalid combined patches make no partial change.
+- The UI confirms switching from a populated conversation or draft, then rehydrates the authoritative empty session. Previous replies are never relabeled as the new character's.
 
 ## Session and retention rules
 
@@ -64,7 +71,7 @@ No table-selection, upload, date-picker, account, or payment capability is neede
 - Chat position and draft survive opening panels. Do not persist drafts in localStorage. Reading upward suspends auto-follow and reveals Jump to latest.
 - Desktop may use a character rail and one contextual drawer. Mobile uses one column with modal sheets. Keep the composer reachable with the virtual keyboard and safe-area insets.
 - Use semantic controls, visible focus, WCAG AA contrast targets, touch-friendly targets, reduced motion, and a readable 16px message baseline. Do not rely on color or hover alone.
-- Modal sheets/dialogs trap focus, isolate background content, support Escape, and restore trigger focus. Nonmodal desktop drawers do not pretend to trap focus.
+- Modal sheets/dialogs trap focus, isolate background content, support Escape, and restore trigger focus. Desktop also uses a modal sheet for consistent behavior; no nonmodal drawer is shipped.
 
 ## Future memory surface
 

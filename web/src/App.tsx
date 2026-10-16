@@ -1,262 +1,133 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  ApiError,
-  type AppState,
-  type Health,
-  type ThoughtsDisplay,
-  endConversation,
-  getHealth,
-  getState,
-  stopTurn,
-  streamTurn,
-  updateSettings,
-} from "./api";
-import { type ChatItem, applyEvent, fromStored, replyItem, userItem } from "./chat";
-import { ReplyPlayer } from "./player";
+import { useLayoutEffect, useRef, useState } from "react";
+import { useConversation } from "./useConversation";
+import { Message } from "./conversation/Message";
+import { CharacterChoices, Preferences, shortDescription } from "./preferences/Preferences";
+import { Avatar } from "./ui/Avatar";
+import { BrandMark, Icon } from "./ui/Icon";
+import { Button } from "./ui/Button";
+import { Dialog } from "./ui/Dialog";
+import { InlineNotice } from "./ui/InlineNotice";
 
-interface ActiveTurn {
-  turnId: string | null;
-  controller: AbortController;
-  player: ReplyPlayer;
-}
-
-let keySeq = 0;
-const nextKey = (prefix: string) => `${prefix}${Date.now()}-${keySeq++}`;
+type Panel = "preferences" | "characters" | null;
+type Confirmation = { kind: "new" } | { kind: "character"; id: string; name: string } | null;
 
 export default function App() {
-  const [state, setState] = useState<AppState | null>(null);
-  const [health, setHealth] = useState<Health | null>(null);
-  const [items, setItems] = useState<ChatItem[]>([]);
-  const [typing, setTyping] = useState(false);
-  const [replying, setReplying] = useState(false);
-  const [draft, setDraft] = useState("");
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const active = useRef<ActiveTurn | null>(null);
-  const endRef = useRef<HTMLDivElement>(null);
+  const chat = useConversation();
+  const [panel, setPanel] = useState<Panel>(null);
+  const [confirmation, setConfirmation] = useState<Confirmation>(null);
+  const [awayFromBottom, setAwayFromBottom] = useState(false);
+  const scroller = useRef<HTMLDivElement>(null);
+  const input = useRef<HTMLTextAreaElement>(null);
+  const follow = useRef(true);
+  const persona = chat.state?.personas.find((entry) => entry.id === chat.state?.persona_id) ?? { id: "mira", name: "Mira", tagline: "Warm & easygoing" };
+  const thoughts = chat.state?.thoughts_display ?? "tap";
+  const last = chat.items[chat.items.length - 1];
+  const showTyping = chat.replying && (chat.typing || (last?.role === "assistant" && last.status === "streaming" && !last.bubbles.some(Boolean) && !(thoughts === "tap" && last.thinking)));
+  const blocked = !chat.state || chat.loading || !!chat.pending;
+  const draftLength = Array.from(chat.draft.trim()).length;
+  const limit = chat.state?.max_message_chars ?? 8000;
 
-  const load = useCallback(async () => {
-    try {
-      const [s, h] = await Promise.all([getState(), getHealth()]);
-      setState(s);
-      setHealth(h);
-      setItems(fromStored(s.messages));
-      setLoadError(null);
-    } catch {
-      setLoadError("Can't reach the Chatty server. Is it running?");
-    }
+  useLayoutEffect(() => {
+    const element = scroller.current;
+    if (element && follow.current) element.scrollTop = element.scrollHeight;
+  }, [chat.items, showTyping]);
+  useLayoutEffect(() => {
+    const element = scroller.current;
+    if (!element || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      if (follow.current) element.scrollTop = element.scrollHeight;
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
   }, []);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
-
-  useEffect(() => {
-    endRef.current?.scrollIntoView({ block: "end" });
-  }, [items, typing]);
-
-  const send = async (text: string) => {
-    const message = text.trim();
-    if (!message) return;
-    // The server interrupts the current reply; show what was already said right away.
-    active.current?.player.flush();
-
-    const userKey = nextKey("u");
-    const replyKey = nextKey("r");
-    setItems((prev) => [...prev, userItem(userKey, message), replyItem(replyKey)]);
-    setDraft("");
-    setReplying(true);
-
-    const player = new ReplyPlayer(
-      (event) => setItems((prev) => applyEvent(prev, event, replyKey, userKey)),
-      setTyping,
-    );
-    const turn: ActiveTurn = { turnId: null, controller: new AbortController(), player };
-    active.current = turn;
-    const playing = player.run();
-
-    try {
-      for await (const event of streamTurn(message, turn.controller.signal)) {
-        if (event.type === "accepted") turn.turnId = event.turn_id;
-        player.push(event);
-      }
-    } catch (err) {
-      const aborted = turn.controller.signal.aborted;
-      player.push({
-        type: aborted ? "stopped" : "error",
-        turn_id: turn.turnId ?? "",
-        seq: 0,
-        code: err instanceof ApiError ? err.code : "network",
-        message: err instanceof ApiError ? err.message : "The connection dropped.",
-        retryable: true,
-      } as never);
-    } finally {
-      player.close();
-      await playing;
-      // A reply that was only an emoji reaction leaves no bubble of its own.
-      setItems((prev) =>
-        prev.filter((i) => i.key !== replyKey || i.bubbles.length || i.thought || i.status === "error"),
-      );
-      if (active.current === turn) {
-        active.current = null;
-        setReplying(false);
-        setTyping(false);
-      }
+  useLayoutEffect(() => {
+    if (input.current) {
+      input.current.style.height = "0px";
+      input.current.style.height = `${Math.min(160, Math.max(48, input.current.scrollHeight))}px`;
     }
+  }, [chat.draft]);
+  const jumpToLatest = () => {
+    follow.current = true; setAwayFromBottom(false);
+    if (scroller.current) scroller.current.scrollTop = scroller.current.scrollHeight;
   };
-
-  const stop = async () => {
-    const turn = active.current;
-    if (!turn) return;
-    turn.player.flush();
-    if (turn.turnId) await stopTurn(turn.turnId).catch(() => turn.controller.abort());
-    else turn.controller.abort();
+  const chooseCharacter = (id: string) => {
+    if (id === persona.id) { if (panel === "characters") setPanel(null); return; }
+    const next = chat.state?.personas.find((entry) => entry.id === id);
+    if (!next) return;
+    chat.clearNotice();
+    if (chat.items.length || chat.draft.trim()) setConfirmation({ kind: "character", id, name: next.name });
+    else void chat.changeSettings({ persona_id: id }).then((saved) => { if (saved) { setPanel(null); jumpToLatest(); input.current?.focus(); } });
   };
-
-  const changeSettings = async (patch: { persona_id?: string; thoughts_display?: ThoughtsDisplay }) => {
-    setState(await updateSettings(patch));
+  const startNew = () => {
+    chat.clearNotice();
+    if (chat.items.length || chat.draft.trim()) setConfirmation({ kind: "new" });
+    else { jumpToLatest(); input.current?.focus(); }
   };
-
-  const newConversation = async () => {
-    await stop();
-    const s = await endConversation();
-    setState(s);
-    setItems(fromStored(s.messages));
+  const confirm = async () => {
+    if (!confirmation) return;
+    const succeeded = confirmation.kind === "new" ? await chat.newConversation() : await chat.changeSettings({ persona_id: confirmation.id });
+    if (succeeded) { setConfirmation(null); setPanel(null); jumpToLatest(); }
   };
+  const send = () => {
+    if (draftLength > limit) return;
+    jumpToLatest(); void chat.send(chat.draft); input.current?.focus();
+  };
+  const pageDate = chat.items.find((item) => item.createdAt)?.createdAt;
+  const date = new Date(pageDate || Date.now());
+  const dateLabel = Number.isNaN(date.getTime()) ? "This conversation" : new Intl.DateTimeFormat(undefined, { month: "long", day: "numeric" }).format(date);
 
-  const persona = state?.personas.find((p) => p.id === state.persona_id);
-  const thoughts = state?.thoughts_display ?? "tap";
-  const last = items[items.length - 1];
-  const showTyping =
-    replying && (typing || (last?.role === "assistant" && last.status === "streaming" && !last.bubbles.length && !(thoughts === "tap" && last.thinking)));
-
-  return (
-    <div className="app">
-      <header className="header">
-        <div className="who">
-          <div className="avatar" aria-hidden>
-            {persona?.name.slice(0, 1) ?? "·"}
-          </div>
-          <div>
-            <div className="name">{persona?.name ?? "Chatty"}</div>
-            <div className="tagline">{persona?.tagline ?? ""}</div>
-          </div>
-        </div>
-        <div className="controls">
-          {health?.provider === "fake" && (
-            <span className="badge" title="No model connected; replies are canned.">
-              offline mode
-            </span>
-          )}
-          <label className="field">
-            <span className="sr-only">Character</span>
-            <select
-              value={state?.persona_id ?? ""}
-              onChange={(e) => void changeSettings({ persona_id: e.target.value })}
-              disabled={!state}
-            >
-              {state?.personas.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <button
-            className="ghost"
-            onClick={() => void changeSettings({ thoughts_display: thoughts === "tap" ? "hidden" : "tap" })}
-            aria-pressed={thoughts === "tap"}
-            title="When the character hesitates, show a 💭 you can tap, or hide it entirely"
-            disabled={!state}
-          >
-            💭 {thoughts === "tap" ? "Tap to see" : "Hidden"}
-          </button>
-          <button className="ghost" onClick={() => void newConversation()} disabled={!state}>
-            New chat
-          </button>
-        </div>
+  return <div className={`app notebook persona-${persona.id}`}>
+    <aside className="character-rail" aria-label="Characters">
+      <div className="brand"><BrandMark /><div><span className="brand-name">Chatty</span><span className="brand-description">A little space to talk.</span></div></div>
+      <div className="rail-section-label">YOUR CHARACTERS</div>
+      <CharacterChoices chat={chat} onChoose={chooseCharacter} />
+      <div className="rail-divider" />
+      <Button type="button" className="rail-new" onClick={startNew} disabled={blocked || chat.admitting}><Icon name="plus" />New conversation</Button>
+      <div className="rail-bottom"><p className="rail-note">Good conversations leave<br />little things behind.</p><Button type="button" className="rail-preferences" onClick={() => { chat.clearNotice(); setPanel("preferences"); }}><Icon name="settings" />Preferences</Button></div>
+    </aside>
+    <section className="conversation-space" aria-label={`Conversation with ${persona.name}`}>
+      <header className="conversation-header">
+        <button type="button" className="mobile-character" aria-label="Choose character" onClick={() => setPanel("characters")}><Avatar id={persona.id} name={persona.name} size="small" /><span>{persona.name}</span><Icon name="chevron" size={16} /></button>
+        <div className="conversation-caption"><span>{persona.name}</span><span className="header-separator">/</span><span>{shortDescription[persona.id]}</span></div>
+        <div className="header-actions"><span className="connection-label">{chat.health?.provider === "fake" ? "Demo replies" : chat.health ? "Model connected" : "Connecting…"}</span><Button type="button" className="header-new" onClick={startNew} aria-label="Start a new conversation" disabled={blocked || chat.admitting}><Icon name="plus" /><span>New conversation</span></Button><Button type="button" className="icon-button header-preferences" aria-label="Open preferences" title="Preferences" onClick={() => { chat.clearNotice(); setPanel("preferences"); }}><Icon name="settings" /></Button></div>
       </header>
-
-      <main className="messages" aria-live="polite">
-        {loadError && <div className="notice error">{loadError}</div>}
-        {state && !items.length && (
-          <div className="notice">Say hi to {persona?.name}. Conversations fade over time, like real ones.</div>
-        )}
-        {items.map((item) => (
-          <Message key={item.key} item={item} thoughts={thoughts} />
-        ))}
-        {showTyping && (
-          <div className="row assistant">
-            <div className="bubble typing" aria-label={`${persona?.name ?? "They"} is typing`}>
-              <span />
-              <span />
-              <span />
-            </div>
+      <div className="messages" ref={scroller} onScroll={() => {
+        const element = scroller.current;
+        if (!element) return;
+        follow.current = element.scrollHeight - element.scrollTop - element.clientHeight < 96;
+        setAwayFromBottom(!follow.current);
+      }}>
+        <div className={`conversation-page ${!chat.items.length ? "page-empty" : ""}`}>
+          {!panel && !confirmation && <InlineNotice notice={chat.notice} onReconnect={() => void chat.load()} />}
+          {chat.loading && !chat.state ? <div className="page-loading" role="status"><span className="loading-mark" /><p>Opening your page…</p></div> : !chat.items.length ? <div className="empty-page">
+            <span className="empty-kicker">YOUR PAGE WITH {persona.name.toUpperCase()}</span><Avatar id={persona.id} name={persona.name} size="large" /><h1>Start anywhere.</h1><p>A small thing. A long day.<br />Whatever's on your mind.</p><span className="empty-flourish" aria-hidden="true"><Icon name="leaf" size={30} /></span>
+          </div> : <><div className="session-marker"><span>{dateLabel}</span><span>A conversation with {persona.name}</span></div><div className="conversation-thread" role="log" aria-label="Messages" aria-live="off">
+            {chat.items.map((item) => <Message key={item.key} item={item} persona={persona} thoughts={thoughts} />)}
+            {showTyping && <div className="typing-row" role="status" aria-label={`${persona.name} is replying`}><Avatar id={persona.id} name={persona.name} /><div className="typing-note"><span /><span /><span /></div></div>}
+          </div></>}
+        </div>
+      </div>
+      <div className="composer-area">
+        {awayFromBottom && <Button type="button" className="jump-latest" variant="outline" onClick={jumpToLatest}><Icon name="arrow" size={16} />Jump to latest</Button>}
+        <form className="composer" noValidate onSubmit={(event) => { event.preventDefault(); send(); }}>
+          <div className={`composer-input ${draftLength > limit ? "is-invalid" : ""}`}><span className="composer-ink" aria-hidden="true"><Icon name="leaf" size={22} /></span><textarea ref={input} value={chat.draft} onChange={(event) => chat.setDraft(event.target.value)} onKeyDown={(event) => {
+            if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) { event.preventDefault(); send(); }
+          }} rows={1} aria-label={`Message ${persona.name}`} aria-describedby="composer-help" aria-invalid={draftLength > limit || undefined} placeholder={`Message ${persona.name}…`} disabled={blocked} />
+            <Button type="submit" variant="primary" className="send-button" aria-label="Send message" title="Send message" disabled={!chat.draft.trim() || blocked || chat.admitting || draftLength > limit} busy={chat.admitting}>{!chat.admitting && <Icon name="send" size={22} />}</Button>
           </div>
-        )}
-        <div ref={endRef} />
-      </main>
-
-      <form
-        className="composer"
-        onSubmit={(e) => {
-          e.preventDefault();
-          void send(draft);
-        }}
-      >
-        <textarea
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-              e.preventDefault();
-              void send(draft);
-            }
-          }}
-          placeholder={`Message ${persona?.name ?? ""}`}
-          rows={1}
-          aria-label="Message"
-          disabled={!state}
-        />
-        {replying && (
-          <button type="button" className="ghost" onClick={() => void stop()}>
-            Stop
-          </button>
-        )}
-        <button type="submit" disabled={!draft.trim() || !state}>
-          Send
-        </button>
-      </form>
-    </div>
-  );
-}
-
-function Message({ item, thoughts }: { item: ChatItem; thoughts: ThoughtsDisplay }) {
-  const [open, setOpen] = useState(false);
-  const showThought = item.role === "assistant" && thoughts === "tap" && (item.thinking || item.thought);
-
-  return (
-    <div className={`row ${item.role}`}>
-      {showThought && (
-        <div className="thought">
-          {item.thinking ? (
-            <span className="thinking" aria-label="hesitating">
-              💭 …
-            </span>
-          ) : (
-            <button className="thought-toggle" onClick={() => setOpen(!open)} aria-expanded={open}>
-              💭 {open ? <em>{item.thought}</em> : <span className="hint">tap</span>}
-            </button>
-          )}
-        </div>
-      )}
-      {item.bubbles.map((text, i) => (
-        <div key={i} className="bubble">
-          {text}
-          {item.reaction && i === item.bubbles.length - 1 && <span className="reaction">{item.reaction}</span>}
-        </div>
-      ))}
-      {item.status === "stopped" && item.bubbles.length > 0 && <div className="meta">interrupted</div>}
-      {item.status === "error" && <div className="meta error">{item.error ?? "Something went wrong."}</div>}
-    </div>
-  );
+          <div className="composer-stop-slot">{chat.replying && <Button type="button" className="stop-button" aria-label="Stop reply" onClick={() => void chat.stop()}><Icon name="stop" size={18} /><span>Stop</span></Button>}</div>
+        </form>
+        <div className="composer-help" id="composer-help">{draftLength > limit ? <span className="field-error">Keep your message under {limit.toLocaleString()} characters.</span> : <><span>Enter to send <span aria-hidden="true">·</span> Shift + Enter for a new line</span>{draftLength > limit * 0.8 && <span>{draftLength.toLocaleString()} / {limit.toLocaleString()}</span>}</>}</div>
+      </div>
+    </section>
+    <div className="sr-only" aria-live="polite" aria-atomic="true">{chat.announcement}</div>
+    {panel && <Dialog title={panel === "preferences" ? "Preferences" : "Your characters"} sheet onClose={() => setPanel(null)} busy={!!chat.pending}>
+      {panel === "preferences" ? <Preferences chat={chat} onChoose={chooseCharacter} /> : <><p className="panel-intro">Three different ways to see the day.</p><CharacterChoices chat={chat} onChoose={chooseCharacter} /><InlineNotice notice={chat.notice} onReconnect={() => void chat.load()} /></>}
+    </Dialog>}
+    {confirmation && <Dialog title={confirmation.kind === "new" ? "Start a new conversation?" : `Talk with ${confirmation.name}?`} onClose={() => setConfirmation(null)} busy={!!chat.pending}>
+      <p className="confirmation-copy">{confirmation.kind === "new" ? "This ends your current conversation and opens a fresh page." : `This ends your current conversation with ${persona.name} and starts a new one with ${confirmation.name}.`} {chat.draft.trim() ? "Your unsent draft will be cleared. " : ""}The old local transcript may remain until its retention window ends.</p>
+      <InlineNotice notice={chat.notice} onReconnect={() => void chat.load()} />
+      <div className="dialog-actions"><Button type="button" onClick={() => setConfirmation(null)} disabled={!!chat.pending}>Keep talking</Button><Button type="button" variant="primary" busy={!!chat.pending} onClick={() => void confirm()}>{confirmation.kind === "new" ? "Start new conversation" : `Start with ${confirmation.name}`}</Button></div>
+    </Dialog>}
+  </div>;
 }
