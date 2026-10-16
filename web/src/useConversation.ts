@@ -27,13 +27,25 @@ export function useConversation() {
   const active = useRef<ActiveTurn | null>(null);
   const mounted = useRef(false);
   const loadingVersion = useRef(0);
+  const contentVersion = useRef(0);
   const admission = useRef(false);
   const mutation = useRef(false);
 
   const load = useCallback(async () => {
+    if (mutation.current || admission.current) return;
     const version = ++loadingVersion.current;
+    contentVersion.current++;
     setLoading(true);
+    const turn = active.current;
+    active.current = null;
+    setReplying(false); setTyping(false);
     try {
+      if (turn) {
+        turn.player.flush();
+        try { if (turn.turnId) await stopTurn(turn.turnId); }
+        finally { turn.controller.abort(); turn.player.close(); }
+      }
+      if (!mounted.current || version !== loadingVersion.current) return;
       const [nextState, nextHealth] = await Promise.all([getState(), getHealth()]);
       if (!mounted.current || version !== loadingVersion.current) return;
       setState(nextState); setHealth(nextHealth); setItems(fromStored(nextState.messages));
@@ -61,16 +73,18 @@ export function useConversation() {
       setNotice({ message: `This message is too long. Keep it under ${state.max_message_chars.toLocaleString()} characters.` }); return;
     }
     admission.current = true; setAdmitting(true); setNotice(null); setAnnouncement("");
+    loadingVersion.current++; setLoading(false);
     active.current?.player.flush();
     const key = `${Date.now()}-${keySequence++}`;
     const userKey = `u${key}`, replyKey = `r${key}`;
+    const renderingVersion = contentVersion.current;
     setItems((previous) => [...previous, userItem(userKey, message), replyItem(replyKey)]);
     setReplying(true);
     const turn: ActiveTurn = { turnId: null, accepted: false, controller: new AbortController(), player: null! };
     const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
     turn.player = new ReplyPlayer(
       (event) => {
-        if (mounted.current) setItems((previous) => applyEvent(previous, event, replyKey, userKey));
+        if (mounted.current && renderingVersion === contentVersion.current) setItems((previous) => applyEvent(previous, event, replyKey, userKey));
       },
       (value) => { if (mounted.current && active.current === turn) setTyping(value); },
       { skipAsideBeat: state.thoughts_display === "hidden", reducedMotion },
@@ -82,7 +96,7 @@ export function useConversation() {
         if (!mounted.current) break;
         if (event.type === "accepted") {
           turn.turnId = event.turn_id; turn.accepted = true;
-          if (state.session_id && state.session_id !== event.session_id) {
+          if (state.session_id !== event.session_id) {
             setItems((previous) => previous.filter((item) => item.key === userKey || item.key === replyKey));
           }
           setState((previous) => previous ? { ...previous, session_id: event.session_id } : previous);
@@ -101,7 +115,7 @@ export function useConversation() {
           turn.player.push(turn.controller.signal.aborted
             ? { type: "stopped", turn_id: turn.turnId ?? "", seq: 0 }
             : { type: "error", turn_id: turn.turnId ?? "", seq: 0, code: "connection", message: error instanceof ApiError ? error.message : "The connection dropped. Reconnect to check what was saved.", retryable: false });
-          if (!turn.controller.signal.aborted) setNotice({ message: "The reply connection ended. Reconnect to check the conversation before resending.", reconnect: true });
+          if (!turn.controller.signal.aborted && active.current === turn) setNotice({ message: "The reply connection ended. Reconnect to check the conversation before resending.", reconnect: true });
         }
       }
     } finally {
@@ -132,12 +146,17 @@ export function useConversation() {
   const changeSettings = async (patch: { persona_id?: string; thoughts_display?: ThoughtsDisplay }) => {
     if (mutation.current || admission.current) return false;
     mutation.current = true; setPending("settings"); setNotice(null);
+    loadingVersion.current++; setLoading(false);
     try {
       if (patch.persona_id) await stop();
       const next = await updateSettings(patch);
       if (!mounted.current) return false;
       setState(next);
-      if (patch.persona_id) { setItems(fromStored(next.messages)); setDraft(""); }
+      if (patch.persona_id || next.session_id !== state?.session_id) {
+        contentVersion.current++;
+        setItems(fromStored(next.messages));
+      }
+      if (patch.persona_id) setDraft("");
       setAnnouncement("Preference saved."); return true;
     } catch (error) {
       if (mounted.current) setNotice({ message: error instanceof ApiError ? error.message : "Couldn't confirm that preference. Reconnect to check the saved setting.", reconnect: !(error instanceof ApiError) });
@@ -148,9 +167,11 @@ export function useConversation() {
   const newConversation = async () => {
     if (mutation.current || admission.current) return false;
     mutation.current = true; setPending("new"); setNotice(null);
+    loadingVersion.current++; setLoading(false);
     try {
       await stop(); const next = await endConversation();
       if (!mounted.current) return false;
+      contentVersion.current++;
       setState(next); setItems(fromStored(next.messages)); setDraft("");
       setAnnouncement("A new conversation is ready."); return true;
     } catch (error) {

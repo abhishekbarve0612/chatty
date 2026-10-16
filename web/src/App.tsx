@@ -32,6 +32,15 @@ export default function App() {
     if (element && follow.current) element.scrollTop = element.scrollHeight;
   }, [chat.items, showTyping]);
   useLayoutEffect(() => {
+    const element = scroller.current;
+    if (!element || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      if (follow.current) element.scrollTop = element.scrollHeight;
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+  useLayoutEffect(() => {
     if (input.current) {
       input.current.style.height = "0px";
       input.current.style.height = `${Math.min(160, Math.max(48, input.current.scrollHeight))}px`;

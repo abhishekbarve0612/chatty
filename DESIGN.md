@@ -39,6 +39,8 @@ components:
     backgroundColor: "{colors.line}"
   inline-error:
     textColor: "{colors.danger}"
+  selected-character:
+    backgroundColor: "{colors.selected}"
 ---
 
 # Chatty design context

@@ -30,6 +30,13 @@ The older design's RAM-only/refresh-reset policy is superseded. Current transcri
 
 No table-selection, upload, date-picker, account, or payment capability is needed in Phase 0.
 
+### Primitive audit map
+
+| Capability | Canonical owner | Source of truth | Allowed variants | Verification |
+| --- | --- | --- | --- | --- |
+| Form | `web/src/App.tsx` | Server max_message_chars; useConversation admission | Auto-growing textarea; native preferences radios | App interaction tests, IME and browser keyboard checks |
+| Scrollbar | `web/src/styles.css` | Shared CSS scrollbar properties | Message pane and dialog body, forced-colors system fallback | Desktop/mobile scroll and Jump to latest browser checks |
+
 ## Conversation rules
 
 - Initial load reads `/api/state` and `/api/health`; only current-session messages are restored. A reconnect may re-read state, but must not POST the previous message automatically.
