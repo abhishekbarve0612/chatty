@@ -9,6 +9,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ValidationError
 
+from chatty.languages import ENGLISH, Language, language_rules
 from chatty.personas import Persona
 from chatty.providers.base import ChatMessage
 from chatty.store import MessageRow
@@ -22,8 +23,8 @@ _TENDENCY = {
 }
 
 
-def stable_system(persona: Persona) -> str:
-    """Everything that stays the same between turns for one character."""
+def stable_system(persona: Persona, language: Language = ENGLISH) -> str:
+    """Everything that stays the same between turns for one character and language."""
     voice = "\n".join(f"- {line}" for line in persona.voice)
     quirks = "; ".join(persona.quirks)
     opinions = "; ".join(persona.opinions)
@@ -61,6 +62,8 @@ Write it in your own voice, {persona.thought_style}. This is a fictional feeling
 self-check, never private model reasoning, a deduction transcript, or an analysis of "the user". \
 {_TENDENCY[persona.pause_tendency]} Never add a pause merely to meet a frequency target.
 - Don't use any other angle-bracket tags.
+
+{language_rules(language, persona)}
 
 How you sound:
 

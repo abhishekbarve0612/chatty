@@ -74,6 +74,7 @@ class SettingsBody(BaseModel):
     persona_id: str | None = None
     thoughts_display: str | None = None
     cost_display: str | None = None
+    language: str | None = None
 
 
 def build_provider(settings: Settings) -> Provider:
@@ -157,6 +158,7 @@ def create_app(
             persona_id=body.persona_id,
             thoughts_display=body.thoughts_display,
             cost_display=body.cost_display,
+            language=body.language,
         )
         return await conv(request).snapshot()
 

@@ -20,6 +20,7 @@ This is the **Phase 0 "vibe" prototype**: the conversation itself, with no long-
 - **Survives refresh and restart.** The current conversation is stored locally in SQLite.
 - **Time awareness.** The character knows the time of day for you and how long it has been since you last talked.
 - **Spending you can follow.** Three live totals show this conversation, the current character's lifetime usage, and the whole app. Each reply has an expandable cost receipt. Open any total to inspect replies and background tasks, filter by work type or model, load older calls, or export the filtered ledger as CSV. Estimates distinguish missing usage from zero charges; demo mode preserves earlier paid history. The ledger stores usage metadata, never message text. See the [usage API](docs/api/usage.md).
+- **English or Hinglish.** Pick the reply language app-wide. In Hinglish, characters text in Hindi and English mixed, in English letters, and lean back toward English when you write in English. See the [language API](docs/api/language.md).
 - **"On my mind" notes.** You can seed these by hand to try memory callbacks before automatic memory exists (see below).
 
 ## Run it

@@ -42,11 +42,9 @@ class FakeProvider:
     def _improvise(request: SpeakerRequest) -> str:
         last = request.messages[-1].content.strip() if request.messages else ""
         hints = request.volatile_system
+        lines = _HINGLISH if "Language: Hinglish" in request.stable_system else _ENGLISH
         if "real distress" in hints:
-            return (
-                "<pause>(this matters. slow down.)</pause>I'm really glad you told me."
-                "<split>are you safe right now?"
-            )
+            return lines["crisis"]
         persona = next(
             (
                 p
@@ -58,6 +56,17 @@ class FakeProvider:
         if persona is not None:
             if "closer" in hints:
                 return "<react>👋</react>"
+            if lines is _HINGLISH:
+                character_lines = _CAST_HINGLISH[persona.id]
+                if "delicate" in hints:
+                    return character_lines["delicate"]
+                if last.casefold().strip(" .!?") == "i skipped studying again":
+                    return character_lines["study"]
+                if "Short message" in hints:
+                    return character_lines["short"]
+                words = [w for w in last.split() if len(w) > 3]
+                topic = words[-1].strip("?.!,") if words else lines["that"]
+                return character_lines["more"].format(topic=topic)
             if "delicate" in hints:
                 return {
                     "shinchan": "<pause>(oh. no jokes.)</pause>That sounds bad. "
@@ -87,11 +96,71 @@ class FakeProvider:
                 "maomao": f"What about {topic} caught your attention?",
             }[persona.id]
         if "delicate" in hints:
-            return "<pause>(hm. careful here.)</pause>oh. that's a lot<split>want to talk about it?"
+            return lines["delicate"]
         if "closer" in hints:
             return "<react>👋</react>"
         if "Short message" in hints:
-            return "ha, fair"
+            return lines["short"]
         words = [w for w in last.split() if len(w) > 3]
-        topic = words[-1].strip("?.!,") if words else "that"
-        return f"wait, tell me more about {topic}<split>(fake mode, no model connected)"
+        topic = words[-1].strip("?.!,") if words else lines["that"]
+        return lines["more"].format(topic=topic)
+
+
+_ENGLISH = {
+    "crisis": (
+        "<pause>(this matters. slow down.)</pause>I'm really glad you told me."
+        "<split>are you safe right now?"
+    ),
+    "delicate": "<pause>(hm. careful here.)</pause>oh. that's a lot<split>want to talk about it?",
+    "short": "ha, fair",
+    "that": "that",
+    "more": "wait, tell me more about {topic}<split>(fake mode, no model connected)",
+}
+
+_HINGLISH = {
+    "crisis": (
+        "<pause>(ye serious hai. dhyaan se.)</pause>acha kiya jo tumne bataya."
+        "<split>abhi tum safe ho?"
+    ),
+    "delicate": (
+        "<pause>(hmm. dheere se.)</pause>arre. ye toh bahut hai"
+        "<split>baat karni hai iske baare mein?"
+    ),
+    "short": "haha, sahi",
+    "that": "uske",
+    "more": "ruko, {topic} ke baare mein aur batao<split>(fake mode, koi model connected nahi)",
+}
+
+_CAST_HINGLISH = {
+    "shinchan": {
+        "delicate": "<pause>(oh. ab mazaak nahi.)</pause>Ye toh bura hua. "
+        "Thodi der tumhare paas baithoon?",
+        "study": "Aaj book ko tumhari padhai karni chahiye. Tum toh poori mystery ho!",
+        "short": "Hehe. Snack break?",
+        "more": "Acha, {topic} ke baare mein aur batao. Isme snacks hain?",
+    },
+    "chung-myung": {
+        "delicate": "<pause>(ye jeetne wali ladai nahi hai.)</pause>Theek hai. "
+        "Batao kya hua. Mazaak baad mein.",
+        "study": "Phir se? Tumhare excuses ki practice tumse zyada hai. "
+        "<split>Book kholo. Ek page.",
+        "short": "Hah. Aage bolo.",
+        "more": "Acha, {topic} ke baare mein aur batao. Lecture baad mein.",
+    },
+    "frieren": {
+        "delicate": "<pause>(ye inke liye important hai.)</pause>Abhi sahi words "
+        "dhoondhna zaroori nahi. Main yahin hoon.",
+        "study": "Shuru karna mushkil tha? Kabhi kabhi kaam se bachne mein "
+        "usse zyada waqt lag jaata hai.",
+        "short": "Hmm. Main yahin hoon.",
+        "more": "Hmm, {topic} ke baare mein aur batao. Chhoti baatein bhi interesting hoti hain.",
+    },
+    "maomao": {
+        "delicate": "<pause>(dhyaan se. ye important hai.)</pause>Ye mushkil lag raha hai. "
+        "Saath chahiye, ya kuch practical madad?",
+        "study": "Subject se bachna tha, ya usme galti hone ki feeling se? "
+        "Dono alag problems hain.",
+        "short": "Interesting. Thoda context milega?",
+        "more": "{topic} ke baare mein aur batao. Kis detail ne dhyaan kheencha?",
+    },
+}

@@ -17,14 +17,22 @@ _DELICATE = re.compile(
     r"fired|laid off|depress\w*|anxious|anxiety|panic|lonely|alone|crying|cried|"
     r"heartbroken|miss (him|her|them)|proud of|i love you|love you|propos\w*|pregnant|"
     r"confess\w*|embarrass\w*|awkward|weird question|dilemma|should i|ashamed|guilty|"
-    r"jealous|scared|afraid|hurt|nobody|no one cares)\b",
+    r"jealous|scared|afraid|hurt|nobody|no one cares|"
+    # Hinglish
+    r"guzar ga(ya|yi|ye)|nahi rahe|dil toot\w*|akel(a|i|apan)|ro rah(a|i|e)|"
+    r"rona aa\w*|dar lag\w*|sharam\w*|pyaar (ho|kart)\w*|naukri (chali|chhoot)\w*|"
+    r"job (chali|chhoot)\w*|pareshan|udaas|bura lag\w*|dukh|kya karu+n|kya karoon|"
+    r"koi nahi (hai|samajhta)|ajeeb sawaal)\b",
     re.IGNORECASE,
 )
 
 # Signals that need the careful path and plain, caring language.
 _CRISIS = re.compile(
     r"\b(suicid\w*|kill myself|end it all|self[- ]harm|hurt myself|want to die|"
-    r"don'?t want to (live|be here)|no reason to live)\b",
+    r"don'?t want to (live|be here)|no reason to live|"
+    # Hinglish
+    r"marna chaht(a|i|e)|mar jaana chaht\w*|mar jaau+n|jeena nahi|jeene ka (mann|man) nahi|"
+    r"zindagi khatam|sab khatam kar\w*|khud ko (khatam|nuksaan|hurt)\w*)\b",
     re.IGNORECASE,
 )
 
@@ -62,6 +70,26 @@ _CLOSER_WORDS = {
     "nah",
     "sure",
     "alright",
+    # Hinglish
+    "acha",
+    "accha",
+    "achha",
+    "theek",
+    "thik",
+    "hai",
+    "haan",
+    "han",
+    "hmm",
+    "chal",
+    "chalo",
+    "sahi",
+    "shukriya",
+    "thanku",
+    "tc",
+    "baad",
+    "mein",
+    "milte",
+    "hain",
 }
 
 
