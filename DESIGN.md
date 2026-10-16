@@ -99,7 +99,7 @@ Changing character atomically ends the current session and scopes previous-tail 
 
 Preferences reads session/retention configuration from the server. Hosted replies send context to their configured provider. No drafts or transcripts use browser storage. Durable memory CRUD, graph navigation, provenance, uploads, accounts, and provider selection remain future backend work and have no simulated controls.
 
-Reply language appears first in Preferences, using the existing native radio choice cards. Names, descriptions and IDs come from the server's language list. The confirmed selection changes only after saving; saving reserves a small status line and disables settings controls. This is a default for every character, applied from the next reply without clearing the conversation or draft. UI labels remain English.
+Reply language appears first in Preferences, using the existing native radio choice cards. Names, descriptions and IDs come from the server's language list. The confirmed selection changes only after saving; saving reserves a small status line and disables settings controls. If disabling the fieldset blurs the radio, keyboard focus returns to it after saving without stealing focus from another control. This is a default for every character, applied from the next reply without clearing the conversation or draft. UI labels remain English.
 
 ## Verification
 

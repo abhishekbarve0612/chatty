@@ -1,3 +1,4 @@
+import { useEffect, useId, useRef } from "react";
 import type { ReturnTypeOfConversation } from "../types";
 import { Avatar } from "../ui/Avatar";
 import { InlineNotice } from "../ui/InlineNotice";
@@ -8,6 +9,13 @@ export function CharacterChoices({ chat, onChoose }: { chat: ReturnTypeOfConvers
 }
 export function Preferences({ chat, onChoose, onOpenSpending }: { chat: ReturnTypeOfConversation; onChoose: (id: string) => void; onOpenSpending?: () => void }) {
   const languageHelp = useId();
+  const languageFocus = useRef<HTMLInputElement | null>(null);
+  useEffect(() => {
+    if (chat.pending === "language") return;
+    const control = languageFocus.current;
+    languageFocus.current = null;
+    if (control?.isConnected && document.activeElement === document.body) control.focus();
+  }, [chat.pending]);
   const languages = chat.state?.languages ?? [];
   const mode = chat.state?.thoughts_display ?? "tap";
   const costMode = chat.state?.cost_display ?? "reply";
@@ -19,7 +27,7 @@ export function Preferences({ chat, onChoose, onOpenSpending }: { chat: ReturnTy
       <fieldset className="display-options" aria-describedby={languageHelp} disabled={!!chat.pending || chat.admitting} aria-busy={chat.pending === "language"}>
         <legend className="sr-only">Reply language</legend>
         {languages.map((language) => <label className={`display-option ${chat.state?.language === language.id ? "is-selected" : ""}`} key={language.id}>
-          <input type="radio" name="reply-language" value={language.id} checked={chat.state?.language === language.id} onChange={() => void chat.changeSettings({ language: language.id })} />
+          <input type="radio" name="reply-language" value={language.id} checked={chat.state?.language === language.id} onChange={(event) => { languageFocus.current = event.currentTarget; void chat.changeSettings({ language: language.id }); }} />
           <span><strong>{language.name}</strong><span>{language.description}</span></span>
         </label>)}
       </fieldset>
@@ -33,4 +41,3 @@ export function Preferences({ chat, onChoose, onOpenSpending }: { chat: ReturnTy
     <div className="memory-footnote"><Icon name="leaf" /><p>For now, Chatty has a temporary conversation. A longer-term collection of memories will have its own place here.</p></div>
   </div>;
 }
-import { useId } from "react";
