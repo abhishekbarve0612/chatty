@@ -36,7 +36,12 @@ def build_provider(settings: Settings) -> Provider:
     if settings.provider == "anthropic":
         from chatty.providers.anthropic_provider import AnthropicProvider
 
-        return AnthropicProvider(settings.model, fallbacks=settings.fallbacks)
+        key = settings.anthropic_api_key
+        return AnthropicProvider(
+            settings.model,
+            fallbacks=settings.fallbacks,
+            api_key=key.get_secret_value() if key else None,
+        )
     from chatty.providers.fake import FakeProvider
 
     return FakeProvider()

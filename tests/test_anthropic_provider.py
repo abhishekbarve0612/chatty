@@ -114,3 +114,30 @@ async def test_auth_error_is_sanitized():
         [e async for e in provider_with(handler).stream(REQUEST)]
     assert err.value.code == "provider_auth"
     assert "test" not in err.value.message
+
+
+def test_api_key_in_dotenv_reaches_the_sdk(tmp_path, monkeypatch):
+    from chatty.app import build_provider
+    from chatty.config import Settings
+
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    env = tmp_path / ".env"
+    env.write_text("CHATTY_PROVIDER=anthropic\nANTHROPIC_API_KEY=sk-from-dotenv\n")
+    settings = Settings(_env_file=env)
+    assert settings.anthropic_api_key.get_secret_value() == "sk-from-dotenv"
+    assert "sk-from-dotenv" not in repr(settings)
+
+    provider = build_provider(settings)
+    assert provider._client.api_key == "sk-from-dotenv"
+
+
+async def test_missing_credentials_give_a_clear_error(tmp_path, monkeypatch):
+    for var in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_PROFILE"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+
+    with pytest.raises(ProviderError) as err:
+        [e async for e in AnthropicProvider("claude-opus-5-5").stream(REQUEST)]
+    assert err.value.code == "provider_auth"
+    assert "ANTHROPIC_API_KEY" in err.value.message

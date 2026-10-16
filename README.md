@@ -31,12 +31,14 @@ cp .env.example .env                # then edit if you like
 uv run python -m chatty             # http://127.0.0.1:8000
 ```
 
-Without changes it runs in **offline mode**, with canned replies and no model, which is useful for UI work. To talk to Claude:
+Without changes it runs in **offline mode**, with canned replies and no model, which is useful for UI work. To talk to Claude, set these in `.env`:
 
 ```bash
-export ANTHROPIC_API_KEY=...        # or: ant auth login
-CHATTY_PROVIDER=anthropic uv run python -m chatty
+CHATTY_PROVIDER=anthropic
+ANTHROPIC_API_KEY=sk-ant-...
 ```
+
+`.env` is read from the directory you start the server in, so start it from the project root. Exported environment variables work too and take precedence over `.env`.
 
 `CHATTY_MODEL` picks the speaker model. The default is `claude-opus-5-5` at low effort. `claude-haiku-5-5` is much cheaper and faster, and is worth comparing for chat. Server-side refusal fallback is on for models that support it (`CHATTY_FALLBACKS=false` turns it off).
 

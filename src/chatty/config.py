@@ -3,7 +3,7 @@
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field
+from pydantic import AliasChoices, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -13,6 +13,12 @@ class Settings(BaseSettings):
     # "fake" needs no credentials and is used for tests and offline UI work.
     provider: Literal["fake", "anthropic"] = "fake"
     model: str = "claude-opus-5-5"
+    # Read from the environment or .env. When unset, the SDK falls back to its own
+    # resolution (for example an `ant auth login` profile).
+    anthropic_api_key: SecretStr | None = Field(
+        default=None,
+        validation_alias=AliasChoices("CHATTY_ANTHROPIC_API_KEY", "ANTHROPIC_API_KEY"),
+    )
     # Everyday turns stay fast; delicate turns may be raised one level (see rhythm.py).
     effort: Literal["low", "medium", "high"] = "low"
     careful_effort: Literal["low", "medium", "high"] = "medium"
