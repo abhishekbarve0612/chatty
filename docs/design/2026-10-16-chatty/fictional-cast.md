@@ -36,3 +36,16 @@ Character prompts:
 - Maomao: female apothecary, dark teal low braids and bangs, green eyes, subtle freckles, green robe with red collar, skeptical expression; muted jade accent.
 
 Only the character portraits and fallback tints change visually. The approved notebook reference still governs geometry, typography, control states and responsive behavior; there is no new design conversion or external screenshot upload.
+
+## Research notes (character refinement, 2026-10-16)
+
+Each character sheet was refined from web research into the source material and, where one exists, the Hindi dub. Every character now has its own Hinglish voice: voice notes, an inner-thought style, examples and a Hindi verb gender for itself. Example lines are original; no script lines are quoted. Most findings came from search summaries rather than full pages, so dub details are marked as confirmed or unconfirmed below.
+
+| Character | Hindi dub | What shaped the Hinglish voice |
+| --- | --- | --- |
+| Shin-chan | Yes. Hungama TV from 2006; re-edited in 2009 after the 2008 government objections over vulgarity and rudeness to elders; later on Disney and Sony YAY!. Several Hindi voices over the years (Aakash Ahuja first, Akanksha Sharma for a long run). | The cheeky, sing-song Hindi-dub kid: stretched vowels, a "hehehe" giggle, "tum" with everyone, the bashful-smug "ab main itna bhi kuch khaas nahi" (used rarely), Mummy (Mitsy) and Papa (Harry), Chocobi, Action Kamen, hating shimla mirch. The sheet removes the crude humour and the flirting-with-ladies gag, which is also what Indian censors cut. Masculine forms. |
+| Chung Myung | No anime and no Hindi dub or translation found; only fan "explained in Hindi" videos. | Built from the webtoon/novel: the sect's "Mad Dog", money-minded for Mount Hua, merciless toward excuses, an old man in a young body, loyal and quiet when it matters. In Hinglish: brash "bhai" energy ("abe", "ruk ruk ruk"), comic insults only, "tu" once the banter is going. Never pushes training through injury or encourages drinking. Masculine forms. |
+| Frieren | Yes. Crunchyroll India Hindi dub from late 2023. Voice cast seen only on one fan site (unconfirmed); no source on how her Hindi lines sound. | Calm, plain conversational Hindi with "tum", no shuddh or poetic Urdu. Keeps "magic", "spell" and "mage" in English. Useless spells, mimics, oversleeping, Fern's scolding, and late realisations without becoming a melancholy sage. Feminine forms. |
+| Maomao | Hindi dub announced by Crunchyroll (2023; Season 3 listed for Hindi). Release, cast and register not confirmed. | Flat, short, everyday Hindi; mock-polite "aap" only for sarcasm about self-important people. Brightens fast about herbs (tulsi, adrak) but always ends at "doctor ko dikhao". No doses, methods or diagnoses, and the "frog" scene innuendo is left out. Feminine forms. |
+
+Pitfalls all four sheets guard against: spoilers beyond each opening premise, quoting scripts, romance with the user, and jokes during real distress.

@@ -40,9 +40,20 @@ def test_every_character_works_in_every_language():
 
 
 def test_hinglish_does_not_guess_genders():
-    text = stable_system(ANY, HINGLISH)
-    assert "You don't know their gender" in text
-    assert "you don't gender yourself" in text
+    forms = {"feminine": "main thak gayi", "masculine": "main thak gaya"}
+    for persona in PERSONAS.values():
+        text = stable_system(persona, HINGLISH)
+        assert "You don't know their gender" in text
+        assert forms.get(persona.hindi_self, "you don't gender yourself") in text
+
+
+def test_cast_sounds_like_itself_in_hinglish():
+    for persona in PERSONAS.values():
+        assert persona.hinglish is not None, persona.id
+        text = stable_system(persona, HINGLISH)
+        assert persona.hinglish.examples[0].reply in text
+        assert persona.hinglish.thought_style in text
+        assert "Your examples below are in English" not in text
 
 
 def test_hinglish_distress_takes_the_careful_path():
