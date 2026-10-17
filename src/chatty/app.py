@@ -9,21 +9,23 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
+from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
 
-from fastapi import FastAPI, Query, Request
+from fastapi import Body, FastAPI, Query, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from chatty import embeddings
 from chatty.config import Role, Settings
+from chatty.controls import check_persona
 from chatty.conversation import Conversation, TurnRejected
+from chatty.events import TYPES as EVENT_TYPES
 from chatty.jobs import JobRunner
 from chatty.memory import memory_report
-from chatty.personas import PERSONAS
 from chatty.providers.base import Provider
 from chatty.store import CallFilter, Store
 
@@ -80,6 +82,39 @@ class SettingsBody(BaseModel):
     thoughts_display: str | None = None
     cost_display: str | None = None
     language: str | None = None
+
+
+class NoteEdit(BaseModel):
+    revision: int
+    gist: str | None = None
+    detail: str | None = None
+    pinned: bool | None = None
+
+
+class ThreadEdit(BaseModel):
+    revision: int
+    status: Literal["open", "resolved", "dismissed"] | None = None
+    due_on: date | None = None
+    outcome: str | None = None
+
+
+class BoundaryBody(BaseModel):
+    persona_id: str | None = None
+    text: str = Field(max_length=500)
+
+
+class MemorySettingsBody(BaseModel):
+    persona_id: str | None = None
+    enabled: bool
+
+
+class ForgetEverythingBody(BaseModel):
+    # The character's id again, so a mistaken request can't wipe the wrong friendship.
+    confirm: str
+
+
+def _sse(kind: str, data: dict) -> str:
+    return f"event: {kind}\ndata: {json.dumps(data)}\n\n"
 
 
 def build_provider(settings: Settings, role: Role = "speaker") -> Provider:
@@ -151,9 +186,10 @@ def attach_memory(
         effort=settings.memory_effort,
         clock=clock or (lambda: datetime.now(UTC)),
         vectors=vectors,
+        events=conversation.events,
     )
     folder = Folder(store, provider, conversation.spending, effort=settings.memory_effort)
-    jobs.register("consolidation", consolidator.run)
+    jobs.register("consolidation", consolidator.run, on_failure=consolidator.failed)
     jobs.register("gist_fold", folder.run)
 
 
@@ -265,11 +301,77 @@ def create_app(
         before_id: int | None = None,
     ) -> dict:
         """What a character remembers, for reading. Defaults to the current character."""
-        conversation = conv(request)
-        persona_id = persona_id or (await conversation.persona()).id
-        if persona_id not in PERSONAS:
-            raise TurnRejected("unknown_persona", "No character with that id.", 422)
-        return await memory_report(conversation.memory, persona_id, limit, before_id)
+        persona_id = await persona_or_current(request, persona_id)
+        return await memory_report(conv(request).memory, persona_id, limit, before_id)
+
+    async def persona_or_current(request: Request, persona_id: str | None) -> str:
+        return check_persona(persona_id or (await conv(request).persona()).id)
+
+    @app.patch("/api/memory/notes/{note_id}")
+    async def edit_note(note_id: int, body: NoteEdit, request: Request) -> dict:
+        return await conv(request).controls.edit_note(
+            note_id, revision=body.revision, gist=body.gist, detail=body.detail, pinned=body.pinned
+        )
+
+    @app.delete("/api/memory/notes/{note_id}")
+    async def delete_note(note_id: int, request: Request) -> dict:
+        return await conv(request).controls.delete_note(note_id)
+
+    @app.patch("/api/memory/threads/{thread_id}")
+    async def edit_thread(thread_id: int, body: ThreadEdit, request: Request) -> dict:
+        changes = body.model_dump(include=body.model_fields_set - {"revision"})
+        if changes.get("status", "") is None:
+            raise TurnRejected("bad_memory", "status can't be null.", 422)
+        return await conv(request).controls.edit_thread(
+            thread_id, revision=body.revision, changes=changes
+        )
+
+    @app.post("/api/memory/boundaries")
+    async def add_boundary(body: BoundaryBody, request: Request) -> dict:
+        persona_id = await persona_or_current(request, body.persona_id)
+        return await conv(request).controls.add_boundary(persona_id, body.text)
+
+    @app.delete("/api/memory/boundaries/{index}")
+    async def remove_boundary(
+        index: int,
+        request: Request,
+        persona_id: str | None = None,
+        revision: int | None = None,
+    ) -> dict:
+        persona_id = await persona_or_current(request, persona_id)
+        return await conv(request).controls.remove_boundary(persona_id, index, revision)
+
+    @app.patch("/api/memory/settings")
+    async def memory_settings(body: MemorySettingsBody, request: Request) -> dict:
+        persona_id = await persona_or_current(request, body.persona_id)
+        return await conv(request).controls.set_enabled(persona_id, body.enabled)
+
+    @app.delete("/api/memory")
+    async def forget_everything(
+        request: Request, persona_id: str, body: Annotated[ForgetEverythingBody, Body()]
+    ) -> dict:
+        check_persona(persona_id)
+        if body.confirm != persona_id:
+            raise TurnRejected(
+                "confirmation_required", 'Send {"confirm": "<persona_id>"} to forget.', 422
+            )
+        return await conv(request).forget_everything(persona_id)
+
+    @app.get("/api/memory/export")
+    async def export_memory(request: Request, persona_id: str | None = None) -> Response:
+        persona_id = await persona_or_current(request, persona_id)
+        body = await conv(request).controls.export(persona_id)
+        return Response(
+            json.dumps(body, ensure_ascii=False, indent=2),
+            media_type="application/json",
+            headers={
+                "Content-Disposition": f'attachment; filename="chatty-memory-{persona_id}.json"'
+            },
+        )
+
+    @app.get("/api/messages/{message_id}/memory")
+    async def message_memory(message_id: int, request: Request) -> dict:
+        return await conv(request).controls.explain(message_id)
 
     @app.get("/api/state")
     async def state(request: Request) -> dict:
@@ -381,26 +483,42 @@ def create_app(
             raise TurnRejected("not_found", "No call with that id.", 404)
         return call
 
-    @app.get("/api/usage/stream")
-    async def usage_stream(request: Request) -> StreamingResponse:
-        spending = conv(request).spending
+    def event_stream(request: Request, *, legacy: bool) -> StreamingResponse:
+        conversation = conv(request)
+        types = {"usage"} if legacy else set(EVENT_TYPES)
 
         async def events() -> AsyncIterator[str]:
-            async with spending.subscribe() as queue:
-                yield f"event: overall\ndata: {json.dumps(await spending.overall())}\n\n"
+            async with conversation.events.subscribe(types) as queue:
+                overall = await conversation.spending.overall()
+                yield (
+                    _sse("overall", overall)
+                    if legacy
+                    else _sse("usage", {"call": None, "overall": overall})
+                )
                 while True:
                     try:
-                        event = await asyncio.wait_for(queue.get(), timeout=15)
+                        kind, data = await asyncio.wait_for(queue.get(), timeout=15)
                     except TimeoutError:
                         yield ": keep-alive\n\n"
                         continue
-                    yield f"event: call\ndata: {json.dumps(event)}\n\n"
+                    yield _sse("call" if legacy else kind, data)
 
         return StreamingResponse(
             events(),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
+
+    @app.get("/api/events")
+    async def app_events(request: Request) -> StreamingResponse:
+        """One stream of typed app events: usage, consolidation, memory_changed,
+        care_notice_dismissed. Ids, counts and states only."""
+        return event_stream(request, legacy=False)
+
+    @app.get("/api/usage/stream")
+    async def usage_stream(request: Request) -> StreamingResponse:
+        """The old usage-only stream (overall, then call events), kept as an alias."""
+        return event_stream(request, legacy=True)
 
     @app.post("/api/care/{notice_id}/dismiss")
     async def dismiss_care(notice_id: int, request: Request) -> dict:

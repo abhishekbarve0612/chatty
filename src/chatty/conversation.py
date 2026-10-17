@@ -13,7 +13,10 @@ from zoneinfo import ZoneInfo
 
 from chatty import care, mood
 from chatty.config import Settings
+from chatty.controls import Controls, check_persona, forget_everything
 from chatty.embeddings import Vectors
+from chatty.errors import TurnRejected
+from chatty.events import Events
 from chatty.jobs import JobRunner
 from chatty.languages import DEFAULT_LANGUAGE_ID, LANGUAGES, Language
 from chatty.late import DeepRecall, LateRecall, still_fits
@@ -44,14 +47,6 @@ log = logging.getLogger(__name__)
 THOUGHT_MODES = ("tap", "hidden")
 COST_DISPLAYS = ("reply", "total", "off")
 _LAST_SEEN = "last_seen_at"
-
-
-class TurnRejected(Exception):
-    def __init__(self, code: str, message: str, status: int) -> None:
-        super().__init__(message)
-        self.code = code
-        self.message = message
-        self.status = status
 
 
 @dataclass
@@ -101,7 +96,13 @@ class Conversation:
         self._tz = ZoneInfo(settings.timezone)
         self._admission = asyncio.Lock()
         self._active: Turn | None = None
-        self.spending = Spending(store, tz=self._tz, clock=clock, demo=provider.name == "fake")
+        self.events = Events()
+        self.spending = Spending(
+            store, tz=self._tz, clock=clock, demo=provider.name == "fake", events=self.events
+        )
+        self.controls = Controls(
+            store, self.memory, self.events, clock=clock, tz=self._tz, on_change=self._invalidate
+        )
 
     # settings
 
@@ -173,18 +174,60 @@ class Conversation:
         retention = retention_for(stats, max_hours=self._settings.max_retention_hours)
         await self._store.end_session(session.id, retention)
         log.info("conversation ended: tier=%s depth=%.2f", retention.tier, retention.depth)
-        if self._jobs is not None:
-            await self._store.set_consolidation(session.id, "pending", self._clock())
-            await self._jobs.enqueue(
-                "consolidation",
-                f"consolidation:{session.id}",
-                session_id=session.id,
-                persona_id=session.persona_id,
-            )
+        if self._jobs is None:
+            return
+        # With memory off, a conversation is only consolidated for what they asked in it
+        # ("forget that", "don't bring up my dad").
+        if not await self.memory.enabled(session.persona_id) and not any(
+            r.memory_request for r in await self._store.messages(session.id)
+        ):
+            return
+        await self._store.set_consolidation(session.id, "pending", self._clock())
+        await self._jobs.enqueue(
+            "consolidation",
+            f"consolidation:{session.id}",
+            session_id=session.id,
+            persona_id=session.persona_id,
+        )
 
     async def dismiss_care(self, notice_id: int) -> dict[str, Any] | None:
         row = await self._store.dismiss_care_notice(notice_id, self._clock())
-        return _public_notice(row, self._settings.region) if row else None
+        if row is None:
+            return None
+        self.events.publish("care_notice_dismissed", {"id": notice_id})
+        return _public_notice(row, self._settings.region)
+
+    # memory controls
+
+    def _invalidate(self, persona_id: str, refs: set[str] | None) -> None:
+        """Memory changed: a memory held for the next turn (late recall) may be stale.
+        Boards are built fresh each turn, so nothing else is cached."""
+        for session_id, late in list(self._late.items()):
+            if refs is None or late.item.ref in refs:
+                del self._late[session_id]
+
+    async def forget_everything(self, persona_id: str) -> dict[str, Any]:
+        """Forget everything about them with this character, including the transcripts
+        of its conversations (the current one too). Spend totals are kept: they hold no
+        text."""
+        check_persona(persona_id)
+        async with self._admission:
+            active = await self._store.active_session()
+            if active is not None and active.persona_id == persona_id:
+                await self._cancel_active()
+
+            def q(conn):
+                counts = forget_everything(conn, persona_id)
+                counts["conversations"] = conn.execute(
+                    "DELETE FROM sessions WHERE persona_id = ?", (persona_id,)
+                ).rowcount
+                return counts
+
+            counts = await self._store.run(q)
+            self._late.clear()
+            self._late_used.clear()
+        self.controls.changed(persona_id, "forgot_everything")
+        return {"persona_id": persona_id, "forgot": counts}
 
     async def end_conversation(self) -> None:
         async with self._admission:
@@ -227,7 +270,6 @@ class Conversation:
             ],
             "spending": await self.spending.totals(session.id if session else None, persona.id),
             "memory": {
-                "enabled": True,
                 **await self.memory.counts(persona.id),
                 "closeness_level": (await self.memory.relationship(persona.id)).level,
             },
@@ -286,31 +328,47 @@ class Conversation:
             careful = signals.crisis or (early_care is not None and early_care.level == "urgent")
             last_seen_key = f"{_LAST_SEEN}:{persona.id}"
             last_seen = await self._store.get_setting(last_seen_key)
-            await self._store.add_message(session.id, "user", text, now, delicate=signals.delicate)
+            await self._store.add_message(
+                session.id,
+                "user",
+                text,
+                now,
+                delicate=signals.delicate,
+                memory_request=signals.memory_request,
+            )
             await self._store.touch_session(session.id, now)
             await self._store.set_setting(last_seen_key, now.isoformat())
 
+            # Memory off: nothing remembered is brought up. Boundaries and what the
+            # character said about itself still hold.
+            remembering = await self.memory.enabled(persona.id)
             tail: list[MessageRow] = []
-            if previous is not None:
+            if previous is not None and remembering:
                 tail = previous_tail(await self._store.messages(previous.id))
             local = now.astimezone(self._tz)
             since_last = (now - datetime.fromisoformat(last_seen)) if last_seen else None
             relationship = await self.memory.relationship(persona.id)
-            board = await self.recall.board(
-                persona.id,
-                text,
-                recent=[r.content for r in rows if r.role == "user"][-2:],
-                now=now,
-                today=local.date(),
-                first_message=not rows,
-                closeness=relationship.level,
-            )
-            # Hand-seeded notes (data/on_my_mind.json) still work, after recalled ones.
-            items = [*board.items, *load_board(self._settings.board_path)][:5]
+            items: list[BoardItem] = []
+            # Asked to forget something or drop a subject: just acknowledge, recall nothing.
+            if remembering and not signals.memory_request:
+                board = await self.recall.board(
+                    persona.id,
+                    text,
+                    recent=[r.content for r in rows if r.role == "user"][-2:],
+                    now=now,
+                    today=local.date(),
+                    first_message=not rows,
+                    closeness=relationship.level,
+                )
+                # Hand-seeded notes (data/on_my_mind.json) still work, after recalled ones.
+                items = [*board.items, *load_board(self._settings.board_path)][:5]
             user_turn = sum(1 for r in rows if r.role == "user") + 1
             late = self._late.pop(session.id, None)
             if late is not None and (
-                any(i.ref == late.item.ref for i in items)
+                not remembering
+                or signals.memory_request
+                or not await self._still_remembered(late.item)
+                or any(i.ref == late.item.ref for i in items)
                 or not still_fits(
                     late,
                     text,
@@ -341,20 +399,20 @@ class Conversation:
                 ),
                 mood=mood_line,
                 late=late.item if late else None,
-                last_summary=relationship.last_summary,
+                last_summary=relationship.last_summary if remembering else None,
                 last_summary_at=relationship.last_summary_at,
                 fold=session.fold_text,
             )
             request = SpeakerRequest(
                 stable_system=stable_system(persona, await self.language()),
                 slow_system=slow_system(
-                    sessions=relationship.sessions,
-                    first_met=relationship.first_met_at,
-                    support_style=relationship.support_style,
-                    nicknames=relationship.nicknames,
+                    sessions=relationship.sessions if remembering else 0,
+                    first_met=relationship.first_met_at if remembering else None,
+                    support_style=relationship.support_style if remembering else "unknown",
+                    nicknames=relationship.nicknames if remembering else (),
                     boundaries=relationship.boundaries,
                     canon=[c.content for c in canon],
-                    closeness=relationship.level,
+                    closeness=relationship.level if remembering else "new",
                 ),
                 volatile_system=build_volatile(context),
                 messages=history(current, self._settings.recent_context_chars),
@@ -365,7 +423,7 @@ class Conversation:
             reply_id = await self._store.add_message(session.id, "assistant", "", now)
 
             turn = Turn(id=uuid.uuid4().hex)
-            turn.put("accepted", session_id=session.id)
+            turn.put("accepted", session_id=session.id, memory_request=signals.memory_request)
             turn.task = asyncio.create_task(
                 self._generate(
                     turn,
@@ -379,11 +437,20 @@ class Conversation:
                 )
             )
             self._active = turn
-            if self.deep is not None and not signals.crisis:
+            if (
+                self.deep is not None
+                and remembering
+                and not (signals.crisis or signals.memory_request)
+            ):
                 self._search_late(
                     session.id, persona.id, text, {i.ref for i in items if i.ref}, user_turn, now
                 )
             return turn
+
+    async def _still_remembered(self, item: BoardItem) -> bool:
+        """A held memory may have been deleted since it surfaced."""
+        kind, _, raw = (item.ref or "").partition(":")
+        return kind == "note" and await self.memory.note(int(raw)) is not None
 
     def _search_late(
         self,
@@ -631,4 +698,7 @@ def _public_message(row: MessageRow, cost: dict | None = None) -> dict[str, Any]
         "interrupted": row.interrupted,
         "created_at": row.created_at.isoformat(),
         "memory_refs": list(row.memory_refs),
+        # A request to forget something or drop a subject, applied when the conversation
+        # is remembered. Only conversations still in progress are shown here.
+        "memory_request": "pending" if row.memory_request else None,
     }

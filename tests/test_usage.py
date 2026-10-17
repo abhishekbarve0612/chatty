@@ -159,10 +159,11 @@ async def test_call_log_pages_newest_first_and_filters(spending):
 
 
 async def test_live_feed_sees_every_call(spending):
-    async with spending.subscribe() as queue:
+    async with spending.events.subscribe({"usage"}) as queue:
         async with spending.track("consolidation") as call:
             call.usage = (HAIKU,)
-        event = await asyncio.wait_for(queue.get(), timeout=1)
+        kind, event = await asyncio.wait_for(queue.get(), timeout=1)
+    assert kind == "usage"
     assert event["call"]["id"] == call.recorded.id
     assert event["overall"]["background"]["calls"] == 1
     assert event["overall"]["all"]["calls"] == 1

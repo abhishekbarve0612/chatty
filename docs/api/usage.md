@@ -129,7 +129,7 @@ The same filters as `/api/usage/calls`, returning every matching row as a CSV do
 
 ### `GET /api/usage/stream`
 
-Live spend, as server-sent events. Use `EventSource("/api/usage/stream")`.
+Live spend, as server-sent events. Use `EventSource("/api/usage/stream")`. New code should use [`GET /api/events`](memory.md#get-apievents) (the same data as `usage` events, next to memory and care events); this path stays as an alias until the frontend moves over.
 
 - **`event: overall`** arrives once on connect, with data `{ "all": Totals, "foreground": Totals, "background": Totals, "today": Totals }`.
 - **`event: call`** arrives for every request recorded from then on, including background work nobody is looking at. Data: `{ "call": Call, "overall": { …same as above } }`.

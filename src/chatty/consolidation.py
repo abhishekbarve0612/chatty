@@ -7,6 +7,9 @@ Invalid output changes nothing. Very short chats skip the model call entirely.
 
 Revision checks make the apply safe against edits that land while the call is running:
 an update to a note or thread that changed since it was read is dropped, not merged.
+If everything was forgotten meanwhile (the memory epoch moved), nothing is written. With
+memory turned off, only requests they made in chat ("forget that", "don't bring up my
+dad") are applied.
 """
 
 import json
@@ -22,11 +25,15 @@ from zoneinfo import ZoneInfo
 from pydantic import AfterValidator, BaseModel, Field, model_validator
 
 from chatty.embeddings import Vectors
+from chatty.events import Events
 from chatty.memory import (
     Memory,
     Note,
     Thread,
     closeness,
+    delete_notes,
+    memory_enabled,
+    memory_epoch,
     read_relationship,
     reindex_note,
 )
@@ -97,6 +104,15 @@ class FadeOut(BaseModel):
     gist: Annotated[str, _clip(160)] = Field(description="The same memory, one step vaguer")
 
 
+class ForgetOut(BaseModel):
+    notes: Annotated[list[int], _first(10)] = Field(
+        default=[], description="Ids of remembered notes they asked you to forget"
+    )
+    threads: Annotated[list[int], _first(10)] = Field(
+        default=[], description="Ids of open threads they asked you to forget"
+    )
+
+
 class Consolidated(BaseModel):
     @model_validator(mode="before")
     @classmethod
@@ -121,6 +137,7 @@ class Consolidated(BaseModel):
         default="", description="Two sentences: how it went and how it ended"
     )
     fade: Annotated[list[FadeOut], _first(MAX_FADE)] = []
+    forget: ForgetOut = ForgetOut()
 
 
 def system_prompt(persona: Persona) -> str:
@@ -166,6 +183,11 @@ relationship: support_style only if it's clear (vent: they want to be heard; adv
 they want solutions; mixed). nicknames_add: names you used for each other. \
 boundaries_add: anything they asked you not to bring up, in their words.
 
+forget: when they asked you to forget something ("forget that", "forget I said it", \
+"bhool ja"), list the ids of the remembered notes and threads it covers. If it was said \
+in this conversation, simply don't write it down anywhere. "Don't bring up X" is a \
+boundary, not a forget. "Forget it" meaning "never mind" is neither.
+
 summary: two sentences, from {name}'s point of view, on how the conversation went and \
 how it ended, with dates written out as above.
 
@@ -184,6 +206,10 @@ class Context:
     note_revisions: dict[int, int]
     thread_revisions: dict[int, int]
     fade_revisions: dict[int, int] = field(default_factory=dict)
+    # The memory epoch it was read in, and the boundaries it showed (an echo of a
+    # boundary removed meanwhile must not bring it back).
+    epoch: int = 0
+    boundaries: tuple[str, ...] = ()
 
 
 class Consolidator:
@@ -198,7 +224,9 @@ class Consolidator:
         effort: str = "low",
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         vectors: Vectors | None = None,
+        events: Events | None = None,
     ) -> None:
+        self._events = events or Events()
         self._clock = clock
         self._vectors = vectors
         self._store = store
@@ -220,10 +248,17 @@ class Consolidator:
         rows = [r for r in await self._store.messages(session.id) if r.content]
         stats = await self._store.session_stats(session.id)
         now = self._clock()
+        enabled = await self._memory.enabled(session.persona_id)
+        requests = any(r.memory_request for r in rows)
 
-        if persona is None or _small_talk(stats, rows):
+        if persona is None or (not enabled and not requests):
+            await self._store.set_consolidation(session.id, "skipped", now)
+            self._report(session, "skipped")
+            return
+        if _small_talk(stats, rows) and not requests:
             await self._store.run(lambda c: _bump_relationship(c, session, stats, now))
             await self._store.set_consolidation(session.id, "skipped", now)
+            self._report(session, "skipped")
             return
 
         context = await self._context(session, persona, rows)
@@ -243,17 +278,55 @@ class Consolidator:
         applied = await self._store.run(
             lambda c: apply(c, session, stats, result, context, local_day, now)
         )
+        if applied.get("dropped"):
+            log.info("consolidation dropped: memory was forgotten while it ran")
+            self._report(session, "skipped")
+            return
         await self._store.set_consolidation(session.id, "done", now)
         log.info("consolidated a conversation: %s", applied)
+        self._report(session, "done", applied)
         if self._vectors is not None:
             try:  # embed what changed now, so late recall finds it next time
                 await self._vectors.index(persona.id)
             except Exception:
                 log.exception("embedding new memories failed; will retry on next search")
 
+    async def failed(self, job: JobRow) -> None:
+        """Job failure hook: it won't be remembered after all."""
+        session = await self._store.get_session(job.session_id or "")
+        if session is not None:
+            self._report(session, "failed")
+
+    def _report(self, session: SessionRow, status: str, applied: dict | None = None) -> None:
+        """The app event a UI uses for a quiet "✎ Frieren will remember 2 things"."""
+        applied = applied or {}
+        self._events.publish(
+            "consolidation",
+            {
+                "persona_id": session.persona_id,
+                "session_id": session.id,
+                "status": status,  # done | skipped | failed
+                "added": {
+                    "notes": applied.get("notes_added", 0),
+                    "threads": applied.get("threads_added", 0),
+                    "canon": applied.get("canon", 0),
+                },
+                "forgot": applied.get("forgot", 0),
+            },
+        )
+        if status == "done" and any(
+            applied.get(k)
+            for k in ("notes_added", "notes_updated", "threads", "canon", "faded", "forgot")
+        ):
+            self._events.publish(
+                "memory_changed",
+                {"persona_id": session.persona_id, "reason": "consolidated", "refs": []},
+            )
+
     async def _context(
         self, session: SessionRow, persona: Persona, rows: list[MessageRow]
     ) -> Context:
+        epoch = await self._store.run(lambda c: memory_epoch(c, persona.id))
         user_text = " ".join(r.content for r in rows if r.role == "user")
         related = await self._memory.search(persona.id, fts_query(terms(user_text)), limit=8)
         notes: list[Note] = [n for n, _ in related]
@@ -308,6 +381,8 @@ class Consolidator:
             note_revisions={n.id: n.revision for n in notes},
             thread_revisions={t.id: t.revision for t in threads},
             fade_revisions={n.id: n.revision for n in fading},
+            epoch=epoch,
+            boundaries=rel.boundaries,
         )
 
 
@@ -396,14 +471,36 @@ def apply(
     backlog worked through after days offline doesn't make old news look fresh."""
     persona_id, ts = session.persona_id, _iso(now)
     happened = _iso(session.ended_at or session.last_active_at)
+    if memory_epoch(conn, persona_id) != context.epoch:
+        return {"dropped": True}
     changed = {
         "notes_added": 0,
         "notes_updated": 0,
         "threads": 0,
+        "threads_added": 0,
         "canon": 0,
         "canon_dropped": 0,
         "faded": 0,
+        "forgot": 0,
     }
+    changed["forgot"] = _forget(conn, persona_id, result.forget, context)
+    # Echoes of boundaries that were shown are not new; one removed meanwhile stays gone.
+    shown = {b.casefold() for b in context.boundaries}
+    new_boundaries = [b for b in result.relationship.boundaries_add if b.casefold() not in shown]
+    if not memory_enabled(conn, persona_id):
+        # Memory is off: honour what they asked for in chat, and remember nothing new.
+        if new_boundaries:
+            conn.execute(
+                "INSERT OR IGNORE INTO relationship(persona_id, updated_at) VALUES (?, ?)",
+                (persona_id, ts),
+            )
+            rel = read_relationship(conn, persona_id)
+            conn.execute(
+                "UPDATE relationship SET boundaries = ?, revision = revision + 1 "
+                "WHERE persona_id = ?",
+                (json.dumps(_merge(rel.boundaries, new_boundaries, limit=20)), persona_id),
+            )
+        return changed
 
     for op in result.notes:
         if not op.gist:
@@ -470,6 +567,7 @@ def apply(
                 "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
                 (persona_id, op.summary, due, session.id, happened, ts),
             )
+            changed["threads_added"] += 1
         else:
             seen = context.thread_revisions.get(op.id or -1)
             if seen is None:
@@ -525,7 +623,7 @@ def apply(
     _bump_relationship(conn, session, stats, now)
     rel = read_relationship(conn, persona_id)
     nicknames = _merge(rel.nicknames, result.relationship.nicknames_add, limit=5)
-    boundaries = _merge(rel.boundaries, result.relationship.boundaries_add, limit=20)
+    boundaries = _merge(rel.boundaries, new_boundaries, limit=20)
     style = result.relationship.support_style
     conn.execute(
         "UPDATE relationship SET support_style = ?, nicknames = ?, boundaries = ?, "
@@ -543,6 +641,28 @@ def apply(
         ),
     )
     return changed
+
+
+def _forget(conn: sqlite3.Connection, persona_id: str, forget: ForgetOut, context: Context) -> int:
+    """What they asked to forget in chat, among the memories that were shown. One edited
+    since (in the UI) is left alone: the newer word wins."""
+    notes = [
+        i
+        for i in forget.notes
+        if i in context.note_revisions
+        and conn.execute(
+            "SELECT 1 FROM notes WHERE id = ? AND revision = ?", (i, context.note_revisions[i])
+        ).fetchone()
+    ]
+    gone = len(delete_notes(conn, persona_id, notes))
+    for thread_id in forget.threads:
+        seen = context.thread_revisions.get(thread_id)
+        if seen is not None:
+            gone += conn.execute(
+                "DELETE FROM threads WHERE id = ? AND persona_id = ? AND revision = ?",
+                (thread_id, persona_id, seen),
+            ).rowcount
+    return gone
 
 
 # Words that say what kind of thing a fact is, not which: "favourite colour" can be both

@@ -128,6 +128,7 @@ class MessageRow:
     delicate: bool
     created_at: datetime
     memory_refs: tuple[str, ...] = ()
+    memory_request: bool = False
 
 
 class Store:
@@ -337,12 +338,13 @@ class Store:
         now: datetime,
         *,
         delicate: bool = False,
+        memory_request: bool = False,
     ) -> int:
         def q():
             cur = self._conn.execute(
-                "INSERT INTO messages(session_id, role, content, delicate, created_at) "
-                "VALUES (?, ?, ?, ?, ?)",
-                (session_id, role, content, int(delicate), _ts(now)),
+                "INSERT INTO messages(session_id, role, content, delicate, memory_request, "
+                "created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (session_id, role, content, int(delicate), int(memory_request), _ts(now)),
             )
             return cur.lastrowid
 
@@ -650,6 +652,19 @@ class Store:
 
         return [_message(r) for r in await self._run(q)]
 
+    async def message(self, message_id: int) -> tuple[MessageRow, str] | None:
+        """One message and the character it was said to."""
+
+        def q():
+            return self._conn.execute(
+                "SELECT m.*, s.persona_id FROM messages m JOIN sessions s ON s.id = m.session_id "
+                "WHERE m.id = ?",
+                (message_id,),
+            ).fetchone()
+
+        row = await self._run(q)
+        return (_message(row), row["persona_id"]) if row else None
+
 
 def _call_dict(row: sqlite3.Row) -> dict:
     return {
@@ -743,4 +758,5 @@ def _message(row: sqlite3.Row) -> MessageRow:
         delicate=bool(row["delicate"]),
         created_at=datetime.fromisoformat(row["created_at"]),
         memory_refs=tuple(json.loads(row["memory_refs"])) if row["memory_refs"] else (),
+        memory_request=bool(row["memory_request"]),
     )

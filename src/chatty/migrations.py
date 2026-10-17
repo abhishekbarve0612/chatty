@@ -259,7 +259,21 @@ def _vectors(conn: sqlite3.Connection) -> None:
     )
 
 
-MIGRATIONS: tuple[Step, ...] = (_base, _jobs, _memory, _care, _dynamics, _vectors)
+def _controls(conn: sqlite3.Connection) -> None:
+    # A message asking the character to forget something or not bring it up. It applies
+    # when the conversation is consolidated; until then the UI can show it as pending.
+    conn.execute("ALTER TABLE messages ADD COLUMN memory_request INTEGER NOT NULL DEFAULT 0")
+
+
+MIGRATIONS: tuple[Step, ...] = (
+    _base,
+    _jobs,
+    _memory,
+    _care,
+    _dynamics,
+    _vectors,
+    _controls,
+)
 
 
 def migrate(conn: sqlite3.Connection, steps: tuple[Step, ...] = MIGRATIONS) -> int:

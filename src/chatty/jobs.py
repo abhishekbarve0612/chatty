@@ -49,11 +49,15 @@ class JobRunner:
         self._retry_delay = retry_delay
         self._poll_interval = poll_interval
         self._handlers: dict[str, Handler] = {}
+        self._on_failure: dict[str, Handler] = {}
         self._wake = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
 
-    def register(self, kind: str, handler: Handler) -> None:
+    def register(self, kind: str, handler: Handler, *, on_failure: Handler | None = None) -> None:
+        """on_failure runs once when a job of this kind fails for good."""
         self._handlers[kind] = handler
+        if on_failure is not None:
+            self._on_failure[kind] = on_failure
 
     async def enqueue(
         self,
@@ -110,6 +114,11 @@ class JobRunner:
             if final:
                 log.warning("job %s (%s) failed: %s", job.id, job.kind, code)
                 await self._store.set_job(job.id, "failed", self._clock(), error_code=code)
+                if (notify := self._on_failure.get(job.kind)) is not None:
+                    try:
+                        await notify(job)
+                    except Exception:
+                        log.exception("job failure hook failed")
             else:
                 log.info("job %s (%s) will retry: %s", job.id, job.kind, code)
                 await self._store.set_job(

@@ -8,8 +8,8 @@ wrap their model call in `track`, which records it even when the job fails:
         result = await provider.complete(...)
         call.usage = result.usage
 
-Everything recorded is published to live subscribers, so a UI can show spend as it
-happens, including work nobody is looking at.
+Everything recorded is published as a `usage` event (events.py), so a UI can show spend
+as it happens, including work nobody is looking at.
 """
 
 import asyncio
@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from chatty.events import Events
 from chatty.personas import persona_name
 from chatty.pricing import Cost, UsagePart, price, price_table
 from chatty.store import CallEntry, CallFilter, Store
@@ -77,13 +78,19 @@ class CallTracker:
 
 class Spending:
     def __init__(
-        self, store: Store, *, tz: ZoneInfo, clock: Callable[[], datetime], demo: bool
+        self,
+        store: Store,
+        *,
+        tz: ZoneInfo,
+        clock: Callable[[], datetime],
+        demo: bool,
+        events: Events | None = None,
     ) -> None:
         self._store = store
         self._tz = tz
         self._clock = clock
         self._demo = demo
-        self._subscribers: set[asyncio.Queue] = set()
+        self.events = events or Events()
 
     # recording
 
@@ -159,26 +166,16 @@ class Spending:
 
     # live feed
 
-    @contextlib.asynccontextmanager
-    async def subscribe(self) -> AsyncIterator[asyncio.Queue]:
-        """Each recorded call arrives as {"call": ..., "overall": ...}. Slow readers skip."""
-        queue: asyncio.Queue = asyncio.Queue(maxsize=100)
-        self._subscribers.add(queue)
-        try:
-            yield queue
-        finally:
-            self._subscribers.discard(queue)
-
     async def _publish(self, call_id: int) -> None:
-        if not self._subscribers:
+        if not self.events.listening("usage"):
             return
-        event = {
-            "call": _with_labels(await self._store.get_call(call_id)),
-            "overall": await self.overall(),
-        }
-        for queue in list(self._subscribers):
-            with contextlib.suppress(asyncio.QueueFull):
-                queue.put_nowait(event)
+        self.events.publish(
+            "usage",
+            {
+                "call": _with_labels(await self._store.get_call(call_id)),
+                "overall": await self.overall(),
+            },
+        )
 
     # reading
 

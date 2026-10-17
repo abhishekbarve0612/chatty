@@ -1,7 +1,7 @@
 # Chatty roadmap: memory first
 
 Date: 2026-10-17
-Status: accepted 2026-10-17. Phases A–E built 2026-10-17 (see their "As built" notes). This replaces the build order in [review §10](../specs/2026-10-16-chatty-review-and-proposals.md) and the "Next" section of the [Phase 0 plan](2026-10-16-chatty-phase0.md). The design spec and the review stay as reference material: borrow from them where they help, but don't treat them as requirements.
+Status: accepted 2026-10-17. Phases A–F built 2026-10-17 (see their "As built" notes). This replaces the build order in [review §10](../specs/2026-10-16-chatty-review-and-proposals.md) and the "Next" section of the [Phase 0 plan](2026-10-16-chatty-phase0.md). The design spec and the review stay as reference material: borrow from them where they help, but don't treat them as requirements.
 
 ## Where we are
 
@@ -464,6 +464,16 @@ Keep the old path as an alias until the frontend moves over.
 - Counts and states come from the server; the UI never infers memory use from wording.
 - After a deletion returns 200, the forgotten item is never on a board again, even if a consolidation was in flight; a stale revision means the job's write is rejected.
 - The UI never shows a running cost for a reply still in progress (unchanged).
+
+**As built (2026-10-17):**
+- **Controls** live in `controls.py`. Edits name the revision they were made against; a stale one gets 409 `stale_revision`. Any edit or deletion also drops a late-recall memory held for the next turn, and a held one is checked again before use. Boards are built fresh each turn, so nothing else is cached.
+- **Deletion** is a hard delete (`memory.delete_notes`): FTS row, vector, entity links, and people no note mentions any more.
+- **Forget everything** (`DELETE /api/memory`, body `{"confirm": "<persona_id>"}`) also deletes that character's transcripts, the current conversation included, and its mood. Without that, the last conversation's tail would still bring things back. Spend totals stay. It moves a per-character **memory epoch**, and a consolidation that started before writes nothing.
+- **Memory off** means remembering nothing new and bringing nothing up: no board, no late recall, no last summary or previous tail, and a neutral friendship line. Boundaries and canon still apply. This goes beyond "stops new consolidation" in F1, because a switch named "memory off" that still recalls things would surprise people. A conversation with a chat request is still consolidated while memory is off, but only the forget and boundaries are applied.
+- **Chat requests:** `rhythm.py` flags them as they're sent (bare "forget it" is ignored). That turn gets an acknowledgement hint, no board and no late recall. `messages.memory_request` (migration 7) feeds `memory_request: "pending"` and `requests_pending`. Consolidation gained a `forget: {notes, threads}` output, which only applies to items it was shown at their shown revision. A newer UI edit wins.
+- **Boundary echoes:** consolidation ignores any `boundaries_add` it was shown, so a boundary removed while a call was running stays removed.
+- **Events:** `events.py` is one in-process hub. Spending publishes `usage` through it, `/api/usage/stream` is a filtered alias, and a job's final failure reaches consolidation through a new `on_failure` hook, which publishes `consolidation {status: failed}`.
+- **Not done:** canon has no per-reply refs, so it isn't listed in "why did this come up?". There is no single canon or people delete yet; forget everything covers them.
 
 ---
 

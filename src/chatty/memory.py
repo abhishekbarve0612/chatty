@@ -199,6 +199,9 @@ class Memory:
 
     # reading
 
+    async def enabled(self, persona_id: str) -> bool:
+        return await self._store.run(lambda c: memory_enabled(c, persona_id))
+
     async def relationship(self, persona_id: str) -> Relationship:
         return await self._store.run(lambda c: read_relationship(c, persona_id))
 
@@ -285,6 +288,21 @@ class Memory:
 
         return [r[0] for r in await self._store.run(q)]
 
+    async def note(self, note_id: int) -> Note | None:
+        def q(conn: sqlite3.Connection):
+            return conn.execute(
+                f"SELECT n.*, {_NAMES} FROM notes n WHERE id = ?", (note_id,)
+            ).fetchone()
+
+        row = await self._store.run(q)
+        return _note(row) if row else None
+
+    async def thread(self, thread_id: int) -> Thread | None:
+        row = await self._store.run(
+            lambda c: c.execute("SELECT * FROM threads WHERE id = ?", (thread_id,)).fetchone()
+        )
+        return _thread(row) if row else None
+
     async def pinned(self, persona_id: str) -> list[Note]:
         def q(conn: sqlite3.Connection):
             return conn.execute(
@@ -337,11 +355,20 @@ class Memory:
                 "SELECT COUNT(*) FROM sessions WHERE persona_id = ? AND consolidation = 'pending'",
                 (persona_id,),
             ).fetchone()[0]
+            # "Forget that" / "don't bring that up" said in chat, not yet applied.
+            requests = conn.execute(
+                "SELECT COUNT(*) FROM messages m JOIN sessions s ON s.id = m.session_id "
+                "WHERE s.persona_id = ? AND m.memory_request = 1 "
+                "AND (s.ended_at IS NULL OR s.consolidation = 'pending')",
+                (persona_id,),
+            ).fetchone()[0]
             return {
+                "enabled": memory_enabled(conn, persona_id),
                 "notes": notes,
                 "threads_open": threads,
                 "last_consolidated_at": last,
                 "pending": bool(pending),
+                "requests_pending": requests,
             }
 
         return await self._store.run(q)
@@ -409,6 +436,50 @@ class Memory:
             return cur.rowcount
 
         return await self._store.run(q)
+
+
+def memory_enabled(conn: sqlite3.Connection, persona_id: str) -> bool:
+    """Memory is on unless turned off for this character."""
+    row = conn.execute(
+        "SELECT value FROM settings WHERE key = ?", (f"memory_enabled:{persona_id}",)
+    ).fetchone()
+    return row is None or row[0] != "0"
+
+
+def memory_epoch(conn: sqlite3.Connection, persona_id: str) -> int:
+    """Bumped when everything about a character is forgotten, so work that started
+    before (a consolidation call in flight) can tell and write nothing."""
+    row = conn.execute(
+        "SELECT value FROM settings WHERE key = ?", (f"memory_epoch:{persona_id}",)
+    ).fetchone()
+    return int(row[0]) if row else 0
+
+
+def delete_notes(conn: sqlite3.Connection, persona_id: str, note_ids: list[int]) -> list[int]:
+    """Hard delete: the note, its search entry, its vector and its links, plus any person
+    or place no remaining note mentions. Nothing is left behind. Returns deleted ids."""
+    if not note_ids:
+        return []
+    marks = ", ".join("?" for _ in note_ids)
+    found = [
+        r[0]
+        for r in conn.execute(
+            f"SELECT id FROM notes WHERE persona_id = ? AND id IN ({marks})",
+            (persona_id, *note_ids),
+        )
+    ]
+    for note_id in found:
+        conn.execute("DELETE FROM notes_fts WHERE rowid = ?", (note_id,))
+        conn.execute("DELETE FROM note_vectors WHERE note_id = ?", (note_id,))
+        conn.execute("DELETE FROM note_entities WHERE note_id = ?", (note_id,))
+        conn.execute("DELETE FROM notes WHERE id = ?", (note_id,))
+    if found:
+        conn.execute(
+            "DELETE FROM entities WHERE persona_id = ? AND id NOT IN "
+            "(SELECT entity_id FROM note_entities)",
+            (persona_id,),
+        )
+    return found
 
 
 # Linked entity names, as one tab-separated column.
@@ -517,7 +588,6 @@ async def memory_report(
     threads = await memory.threads(persona_id, ("open", "asked", "resolved"))
     return {
         "persona_id": persona_id,
-        "enabled": True,
         **await memory.counts(persona_id),
         "relationship": {
             "sessions": rel.sessions,
@@ -530,21 +600,11 @@ async def memory_report(
             "last_summary_at": rel.last_summary_at.isoformat() if rel.last_summary_at else None,
             "closeness": rel.closeness,
             "closeness_level": rel.level,  # new | friendly | close
+            "revision": rel.revision,
         },
-        "notes": [_note_view(n, now) for n in page],
+        "notes": [note_view(n, now) for n in page],
         "next_before_id": page[-1].id if more and page else None,
-        "threads": [
-            {
-                "id": t.id,
-                "summary": t.summary,
-                "due_on": t.due_on.isoformat() if t.due_on else None,
-                "status": t.status,
-                "ready": t.ready(today, now),
-                "outcome": t.outcome,
-                "last_asked_at": t.last_asked_at.isoformat() if t.last_asked_at else None,
-            }
-            for t in threads
-        ],
+        "threads": [thread_view(t, now, today) for t in threads],
         "people": [
             {"id": e.id, "kind": e.kind, "name": e.name, "relation": e.relation}
             for e in await memory.entities(persona_id)
@@ -561,7 +621,20 @@ async def memory_report(
     }
 
 
-def _note_view(note: Note, now: datetime) -> dict:
+def thread_view(thread: Thread, now: datetime, today: date) -> dict:
+    return {
+        "id": thread.id,
+        "summary": thread.summary,
+        "due_on": thread.due_on.isoformat() if thread.due_on else None,
+        "status": thread.status,
+        "ready": thread.ready(today, now),
+        "outcome": thread.outcome,
+        "last_asked_at": thread.last_asked_at.isoformat() if thread.last_asked_at else None,
+        "revision": thread.revision,
+    }
+
+
+def note_view(note: Note, now: datetime) -> dict:
     vivid = note.vividness(now)
     return {
         "id": note.id,
@@ -577,4 +650,5 @@ def _note_view(note: Note, now: datetime) -> dict:
         "recall_count": note.recall_count,
         "last_recalled_at": note.last_recalled_at.isoformat() if note.last_recalled_at else None,
         "created_at": note.created_at.isoformat(),
+        "revision": note.revision,
     }

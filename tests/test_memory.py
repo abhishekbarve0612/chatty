@@ -91,6 +91,7 @@ def consolidated(**parts) -> str:
             "relationship": parts.get("relationship", {}),
             "summary": parts.get("summary", ""),
             "fade": parts.get("fade", []),
+            **({"forget": parts["forget"]} if "forget" in parts else {}),
         }
     )
 
@@ -391,6 +392,7 @@ def test_memory_endpoint(settings):
             "threads_open": 0,
             "last_consolidated_at": None,
             "pending": False,
+            "requests_pending": 0,
             "closeness_level": "new",
         }
         assert client.get("/api/diagnostics").json()["recall"]["samples"] == 0

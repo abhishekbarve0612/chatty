@@ -38,6 +38,20 @@ _CRISIS = re.compile(
     re.IGNORECASE,
 )
 
+# Asking the character to forget something or not bring it up. Applied at the next
+# consolidation; in the moment the character just acknowledges it. Bare "forget it" is
+# left out: it usually means "never mind".
+_MEMORY_REQUEST = re.compile(
+    r"\b(forget (that|this|about|what i (said|told)|i (said|told|mentioned)|everything)|"
+    r"(don'?t|do not|never|stop) (bring(ing)? (that |this |it )?up|mention(ing)?|"
+    r"remember (that|this))|please don'?t remind me|"
+    # Hinglish
+    r"bh?ool ja(o|na|iye)?|yaad mat (rakh|rakhna|dilana)\w*|"
+    r"(mat|na) (bolna|puchna|poochna|yaad dilana)|mention mat|zikr mat|"
+    r"(uske|iske|us|is) baare mein (baat )?mat)\b",
+    re.IGNORECASE,
+)
+
 # Messages made only of these words read as a sign-off or a simple acknowledgement.
 _CLOSER_WORDS = {
     "ok",
@@ -101,6 +115,7 @@ class TurnSignals:
     crisis: bool
     hints: tuple[str, ...] = field(default_factory=tuple)
     closer: bool = False
+    memory_request: bool = False
 
 
 def word_count(text: str) -> int:
@@ -141,6 +156,14 @@ def analyse_turn(
             "naturally hesitate before answering, a short <pause> thought fits here."
         )
 
+    memory_request = bool(_MEMORY_REQUEST.search(message)) and not crisis
+    if memory_request:
+        hints.append(
+            "If they're asking you to forget something or not bring it up, acknowledge it "
+            'simply in your own voice ("got it") and drop it: don\'t repeat the detail, '
+            "don't argue, don't ask why. If they only mean \"never mind\", carry on."
+        )
+
     closer = bool(words) and len(words) <= 4 and all(w in _CLOSER_WORDS for w in words)
     if closer:
         hints.append(
@@ -162,7 +185,13 @@ def analyse_turn(
     if not delicate and sum(window) >= persona.max_pauses_per_10_turns:
         hints.append("You've paused a lot lately. Answer without a <pause> this time.")
 
-    return TurnSignals(delicate=delicate, crisis=crisis, hints=tuple(hints), closer=closer)
+    return TurnSignals(
+        delicate=delicate,
+        crisis=crisis,
+        hints=tuple(hints),
+        closer=closer,
+        memory_request=memory_request,
+    )
 
 
 def wake_hint(since_last_chat: timedelta | None, *, mid_conversation: bool) -> str | None:
