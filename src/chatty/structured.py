@@ -23,15 +23,35 @@ class StructuredOutputError(Exception):
 
 
 def json_schema(model: type[BaseModel]) -> dict:
-    """The model's JSON schema, closed to extra keys, without decorative titles."""
+    """The model's JSON schema, closed to extra keys, without decorative titles or
+    the numeric and length limits structured-output modes don't accept."""
     schema = model.model_json_schema()
     _close(schema)
     return schema
 
 
+# Validation keywords that providers' structured-output modes reject (Anthropic refuses
+# minimum/maximum on integers, for one). They stay enforced by pydantic on the result.
+_UNSUPPORTED = (
+    "minimum",
+    "maximum",
+    "exclusiveMinimum",
+    "exclusiveMaximum",
+    "multipleOf",
+    "minLength",
+    "maxLength",
+    "pattern",
+    "minItems",
+    "maxItems",
+)
+
+
 def _close(node: Any) -> None:
     if isinstance(node, dict):
-        node.pop("title", None)
+        # Only keyword values are removed: in a "properties" map these names are fields.
+        for key in ("title", *_UNSUPPORTED):
+            if key in node and not isinstance(node[key], dict):
+                node.pop(key)
         if node.get("type") == "object" and "properties" in node:
             node["additionalProperties"] = False
         for value in node.values():

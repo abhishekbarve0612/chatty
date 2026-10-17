@@ -104,3 +104,19 @@ def test_roles_get_their_own_model_when_configured(tmp_path):
     assert roles.memory.model == "claude-sonnet-5-5"
     assert roles.judge is roles.speaker
     assert len(roles.distinct()) == 2
+
+
+def test_schema_drops_limits_providers_reject_but_pydantic_keeps_them():
+    from pydantic import Field
+
+    class Scored(BaseModel):
+        score: int = Field(ge=1, le=5)
+        note: str = Field(max_length=10)
+        title: str = ""  # a field with a keyword's name survives
+
+    schema = json_schema(Scored)
+    assert "title" in schema["properties"]
+    assert "minimum" not in schema["properties"]["score"]
+    assert "maxLength" not in schema["properties"]["note"]
+    with pytest.raises(ValueError):
+        Scored.model_validate({"score": 9, "note": "x"})

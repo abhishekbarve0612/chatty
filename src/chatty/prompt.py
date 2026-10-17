@@ -9,6 +9,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ValidationError
 
+from chatty.care import RUBRIC as CARE_RUBRIC
 from chatty.languages import ENGLISH, HINGLISH, Language, language_rules
 from chatty.personas import Persona
 from chatty.providers.base import ChatMessage
@@ -41,6 +42,7 @@ How you talk:
 - Opinions you hold (you can be talked out of them, slowly): {opinions}.
 - How you show care: {persona.care_style}.
 - How you recall things: {persona.recall_style}.
+- When they ask a serious medical, legal or money question: {persona.serious_asks}.
 
 Be a person in a conversation, not an assistant:
 - React first. Most replies are one to three short texts. Match their energy and length.
@@ -62,6 +64,7 @@ write <react>emoji</react>, optionally followed by a few words.
 Write it in your own voice, {sample.thought_style}. This is a fictional feeling or quick \
 self-check, never private model reasoning, a deduction transcript, or an analysis of "the user". \
 {_TENDENCY[persona.pause_tendency]} Never add a pause merely to meet a frequency target.
+{CARE_RUBRIC}
 - Don't use any other angle-bracket tags.
 
 {language_rules(language, persona)}

@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from chatty import care
 from chatty.config import Settings
 from chatty.jobs import JobRunner
 from chatty.languages import DEFAULT_LANGUAGE_ID, LANGUAGES, Language
@@ -77,6 +78,7 @@ class Conversation:
         *,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         jobs: JobRunner | None = None,
+        careful: Provider | None = None,
     ) -> None:
         self._settings = settings
         self._store = store
@@ -84,6 +86,8 @@ class Conversation:
         self._clock = clock
         # Without a job runner (some tests), conversations end without being remembered.
         self._jobs = jobs
+        # Replies to crisis messages; the speaker unless a careful model is configured.
+        self._careful = careful or provider
         self.memory = Memory(store)
         self.recall = Recall(self.memory)
         self._tz = ZoneInfo(settings.timezone)
@@ -170,6 +174,10 @@ class Conversation:
                 persona_id=session.persona_id,
             )
 
+    async def dismiss_care(self, notice_id: int) -> dict[str, Any] | None:
+        row = await self._store.dismiss_care_notice(notice_id, self._clock())
+        return _public_notice(row, self._settings.region) if row else None
+
     async def end_conversation(self) -> None:
         async with self._admission:
             await self._cancel_active()
@@ -211,6 +219,10 @@ class Conversation:
             ],
             "spending": await self.spending.totals(session.id if session else None, persona.id),
             "memory": {"enabled": True, **await self.memory.counts(persona.id)},
+            "care_notices": [
+                _public_notice(n, self._settings.region)
+                for n in (await self._store.care_notices(session.id) if session else [])
+            ],
             "max_message_chars": self._settings.max_message_chars,
             "history": {
                 "session_gap_minutes": self._settings.session_gap_minutes,
@@ -252,6 +264,8 @@ class Conversation:
                 [bool(r.thought) for r in replies[-10:]],
                 persona,
             )
+            early_care = care.from_message(text, crisis=signals.crisis)
+            careful = signals.crisis or (early_care is not None and early_care.level == "urgent")
             last_seen_key = f"{_LAST_SEEN}:{persona.id}"
             last_seen = await self._store.get_setting(last_seen_key)
             await self._store.add_message(session.id, "user", text, now, delicate=signals.delicate)
@@ -300,7 +314,7 @@ class Conversation:
                 volatile_system=build_volatile(context),
                 messages=history(current, self._settings.recent_context_chars),
                 max_tokens=self._settings.max_output_tokens,
-                effort=self._settings.careful_effort if signals.crisis else self._settings.effort,
+                effort=self._settings.careful_effort if careful else self._settings.effort,
             )
             await self._maybe_fold(session, current)
             reply_id = await self._store.add_message(session.id, "assistant", "", now)
@@ -308,7 +322,16 @@ class Conversation:
             turn = Turn(id=uuid.uuid4().hex)
             turn.put("accepted", session_id=session.id)
             turn.task = asyncio.create_task(
-                self._generate(turn, request, session.id, persona.id, reply_id, items)
+                self._generate(
+                    turn,
+                    request,
+                    session.id,
+                    persona.id,
+                    reply_id,
+                    items,
+                    care_signal=early_care,
+                    provider=self._careful if careful else self._provider,
+                )
             )
             self._active = turn
             return turn
@@ -353,9 +376,13 @@ class Conversation:
         persona_id: str,
         reply_id: int,
         board: list[BoardItem] | None = None,
+        *,
+        care_signal: care.Signal | None = None,
+        provider: Provider | None = None,
     ) -> None:
         parser = MarkupParser()
         pieces: list[Piece] = []
+        shown: care.Signal | None = None
         usage: tuple[UsagePart, ...] = ()
         started = time.monotonic()
 
@@ -372,6 +399,7 @@ class Conversation:
                     turn.put("text_delta", text=piece.text)
                 elif piece.kind == "reaction":
                     turn.put("reaction", emoji=piece.text)
+                # "care" pieces are read at the end; they are never shown as text.
 
         async def save(*, interrupted: bool, discard: bool = False) -> None:
             content = "" if discard else render(pieces, include_thoughts=False)
@@ -399,8 +427,32 @@ class Conversation:
                 "spending": await self.spending.totals(session_id, persona_id),
             }
 
+        async def offer_care(signal: care.Signal | None) -> None:
+            nonlocal shown
+            if signal is None or not signal.outranks(shown):
+                return
+            now = self._clock()
+            earlier = [
+                care.Shown(n["level"], n["category"], datetime.fromisoformat(n["created_at"]))
+                for n in await self._store.care_notices(session_id)
+            ]
+            shown = signal
+            if not care.should_show(signal, earlier, now):
+                return
+            notice_id = await self._store.add_care_notice(
+                session_id, reply_id, signal.level, signal.category, now
+            )
+            turn.put(
+                "care_notice",
+                id=notice_id,
+                message_id=reply_id,
+                **care.notice(signal, self._settings.region),
+            )
+
         try:
-            async for event in self._provider.stream(request):
+            # A signal from their message shows at once, before the reply arrives.
+            await offer_care(care_signal)
+            async for event in (provider or self._provider).stream(request):
                 if event.kind == "text":
                     emit(parser.feed(event.text))
                 elif event.kind == "usage":
@@ -422,6 +474,11 @@ class Conversation:
                     emit(parser.close())
                     await save(interrupted=False)
                     refs = await self._note_recall(board or [], pieces, reply_id)
+                    await offer_care(
+                        care.strongest(
+                            *(care.parse_tag(p.text) for p in pieces if p.kind == "care")
+                        )
+                    )
                     turn.put("completed", memory_refs=refs, **await receipt("completed"))
                     return
             raise ProviderError("stream_ended", "The reply ended unexpectedly.", retryable=True)
@@ -468,6 +525,17 @@ class Conversation:
             await self.memory.mark_recalled(refs, self._clock())
             await self._store.set_memory_refs(reply_id, refs)
         return refs
+
+
+def _public_notice(row: dict, region: str) -> dict[str, Any]:
+    signal = care.Signal(row["level"], row["category"])
+    return {
+        "id": row["id"],
+        "message_id": row["message_id"],
+        "created_at": row["created_at"],
+        "dismissed": row["dismissed_at"] is not None,
+        **care.notice(signal, region),
+    }
 
 
 def _public_message(row: MessageRow, cost: dict | None = None) -> dict[str, Any]:

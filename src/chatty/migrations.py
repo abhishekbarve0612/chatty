@@ -211,7 +211,24 @@ def _memory(conn: sqlite3.Connection) -> None:
         conn.execute(statement)
 
 
-MIGRATIONS: tuple[Step, ...] = (_base, _jobs, _memory)
+def _care(conn: sqlite3.Connection) -> None:
+    # Care notices shown in a conversation: level and category only, never message text.
+    # They go when the conversation's transcript goes.
+    conn.execute(
+        """CREATE TABLE care_notices (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+            message_id INTEGER,
+            level TEXT NOT NULL CHECK (level IN ('note', 'support', 'urgent')),
+            category TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            dismissed_at TEXT
+        )"""
+    )
+    conn.execute("CREATE INDEX care_by_session ON care_notices(session_id, created_at)")
+
+
+MIGRATIONS: tuple[Step, ...] = (_base, _jobs, _memory, _care)
 
 
 def migrate(conn: sqlite3.Connection, steps: tuple[Step, ...] = MIGRATIONS) -> int:

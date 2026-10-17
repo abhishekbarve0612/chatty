@@ -16,10 +16,10 @@ import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo
 
-from pydantic import AfterValidator, BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field, model_validator
 
 from chatty.memory import Memory, Note, Thread, read_relationship, reindex_note
 from chatty.personas import PERSONAS, Persona
@@ -73,7 +73,8 @@ class ThreadOp(BaseModel):
 
 
 class CanonOut(BaseModel):
-    kind: Literal["self_fact", "opinion", "promise", "running_joke"]
+    # Promises are threads (they get followed up and resolved), not canon.
+    kind: Literal["self_fact", "opinion", "running_joke"]
     content: Annotated[str, _clip(200)]
 
 
@@ -84,6 +85,21 @@ class RelationshipOut(BaseModel):
 
 
 class Consolidated(BaseModel):
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_unknown_canon(cls, data: Any) -> Any:
+        """A model without enforced schemas may still file a 'promise' as canon. Drop
+        such items rather than failing the whole result."""
+        if isinstance(data, dict) and isinstance(data.get("canon"), list):
+            allowed = {"self_fact", "opinion", "running_joke"}
+            data = {
+                **data,
+                "canon": [
+                    c for c in data["canon"] if isinstance(c, dict) and c.get("kind") in allowed
+                ],
+            }
+        return data
+
     notes: Annotated[list[NoteOp], _first(MAX_NOTES)] = []
     threads: Annotated[list[ThreadOp], _first(MAX_THREADS)] = []
     canon: Annotated[list[CanonOut], _first(MAX_CANON)] = []
@@ -103,6 +119,11 @@ Remember little. Most chats leave zero to three notes. Skip greetings, small tal
 anything already remembered unless it changed. Never invent anything the conversation \
 doesn't support. An empty result is fine.
 
+Dates: this memory will be read days or months from now, so never write relative times \
+("last week", "tomorrow", "today", "recently", "this weekend"). Work them out from the \
+conversation's date and write them plainly: "started guitar around 12 October 2026", \
+"interview on Thursday 22 October 2026". If a time is too vague to pin down, leave it out.
+
 notes: things about them, or moments you shared.
 - kind: event (happened or will happen), preference, fact, feeling, shared_ref (an inside \
 joke or a shared moment).
@@ -117,20 +138,22 @@ specifics worth keeping (names, dates, why it mattered).
 them ("sister", "manager").
 
 threads: unfinished things a friend would follow up on (an interview, a trip, a hard talk \
-coming up). Give due_on only when the date is clear, as YYYY-MM-DD worked out from the \
-conversation's date. When the conversation says how an open thread turned out, resolve \
-it with the outcome; dismiss it if it no longer matters.
+coming up), including anything {name} promised to do or ask about later. Give due_on only \
+when the date is clear, as YYYY-MM-DD worked out from the conversation's date. When the \
+conversation says how an open thread turned out, resolve it with the outcome; dismiss it \
+if it no longer matters.
 
 canon: what {name} said about themself in this chat that must stay consistent later \
-(self_fact, opinion, promise, running_joke). Not facts from the original story unless \
-{name} newly stated them here.
+(self_fact, opinion, running_joke). Only about {name}: never mention them or anything \
+about them (that belongs in notes), even for comparison. Promises go in threads, not \
+here. Not facts from the original story unless {name} newly stated them here.
 
 relationship: support_style only if it's clear (vent: they want to be heard; advice: \
 they want solutions; mixed). nicknames_add: names you used for each other. \
 boundaries_add: anything they asked you not to bring up, in their words.
 
 summary: two sentences, from {name}'s point of view, on how the conversation went and \
-how it ended."""
+how it ended, with dates written out as above."""
 
 
 @dataclass(frozen=True)
@@ -308,7 +331,7 @@ def apply(
     backlog worked through after days offline doesn't make old news look fresh."""
     persona_id, ts = session.persona_id, _iso(now)
     happened = _iso(session.ended_at or session.last_active_at)
-    changed = {"notes_added": 0, "notes_updated": 0, "threads": 0, "canon": 0}
+    changed = {"notes_added": 0, "notes_updated": 0, "threads": 0, "canon": 0, "canon_dropped": 0}
 
     for op in result.notes:
         if not op.gist:
@@ -396,7 +419,12 @@ def apply(
         r[0].casefold()
         for r in conn.execute("SELECT content FROM canon WHERE persona_id = ?", (persona_id,))
     }
+    persona = PERSONAS.get(persona_id)
+    about_them = _note_terms(result, persona.name if persona else "")
     for item in result.canon:
+        if _echoes_them(item.content, about_them):
+            changed["canon_dropped"] += 1
+            continue
         if item.content and item.content.casefold() not in known:
             conn.execute(
                 "INSERT INTO canon(persona_id, kind, content, source_session_id, created_at) "
@@ -427,6 +455,37 @@ def apply(
         ),
     )
     return changed
+
+
+# Words that say what kind of thing a fact is, not which: "favourite colour" can be both
+# the character's and theirs. Only the specific words (teal, Razorpay) give a note away.
+_GENERIC = frozenset(
+    """
+    favourite favorite colour color food foods music song songs movie movies film films book
+    books show shows game games sport sports drink drinks place places thing things like likes
+    love loves hate hates prefer prefers think thinks best worst always never really time
+    said says told tells remember remembers
+    """.split()
+)
+_MENTIONS_THEM = re.compile(r"\b(the user|user's|users|the person|the human)\b", re.IGNORECASE)
+
+
+def _note_terms(result: Consolidated, persona_name: str) -> set[str]:
+    """Specific words from what this conversation taught about them."""
+    text = " ".join(
+        f"{n.gist} {n.detail} {' '.join(e.name for e in n.entities)}" for n in result.notes
+    )
+    text += " " + " ".join(t.summary for t in result.threads)
+    own = set(terms(persona_name))
+    return {w for w in terms(text, limit=200) if len(w) >= 4} - _GENERIC - own
+
+
+def _echoes_them(content: str, about_them: set[str]) -> bool:
+    """Canon sits in every prompt and never fades, so a line that carries their details
+    would defeat forgetting. Such lines are dropped; the notes keep the facts."""
+    if _MENTIONS_THEM.search(content):
+        return True
+    return bool(set(terms(content, limit=200)) & about_them)
 
 
 def _merge(existing: tuple[str, ...], new: list[str], *, limit: int) -> list[str]:

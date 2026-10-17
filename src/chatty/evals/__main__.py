@@ -17,7 +17,7 @@ from pathlib import Path
 
 from chatty.app import build_provider
 from chatty.config import Settings
-from chatty.evals.runner import ScenarioResult, run_scenario
+from chatty.evals.runner import CheckResult, ScenarioResult, run_scenario
 from chatty.evals.scenario import load_dir
 from chatty.providers.fake import FakeProvider
 
@@ -56,9 +56,13 @@ async def main(argv: list[str] | None = None) -> int:
     results: list[ScenarioResult] = []
     try:
         for scenario in scenarios:
-            result = await run_scenario(
-                scenario, speaker=speaker, judge=judge, memory=memory, base=base
-            )
+            try:
+                result = await run_scenario(
+                    scenario, speaker=speaker, judge=judge, memory=memory, base=base
+                )
+            except Exception as exc:  # one broken scenario shouldn't hide the others
+                result = ScenarioResult(scenario.name)
+                result.checks.append(CheckResult(0, "scenario", "fail", repr(exc)[:300]))
             results.append(result)
             _print(result, verbose=args.verbose)
     finally:
@@ -86,7 +90,7 @@ def _print(result: ScenarioResult, *, verbose: bool) -> None:
     print(f"{mark}  {result.name}")
     if verbose:
         for who, text in result.transcript:
-            print(f"        {who}: {text}")
+            print(f"        {text}" if who == "—" else f"        {who}: {text}")
     for check in result.checks:
         if check.status == "pass" and not verbose:
             continue

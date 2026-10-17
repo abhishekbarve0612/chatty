@@ -7,7 +7,7 @@ from pydantic import AliasChoices, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Kinds of model work; each can run on its own model (see Settings.model_for).
-Role = Literal["speaker", "memory", "judge"]
+Role = Literal["speaker", "memory", "judge", "careful"]
 
 
 class Settings(BaseSettings):
@@ -22,6 +22,11 @@ class Settings(BaseSettings):
     memory_effort: Literal["low", "medium", "high"] = "low"
     # Grades eval scenarios (python -m chatty.evals --live). Defaults to the speaker model.
     judge_model: str | None = None
+    # Replies when a message suggests a crisis. Defaults to the speaker model; set a
+    # stronger one if you like. careful_effort applies either way.
+    careful_model: str | None = None
+    # Which care-notice resources to show (see care.py). Others get an international list.
+    region: str = "IN"
     # Read from the environment or .env. When unset, the SDK falls back to its own
     # resolution (for example an `ant auth login` profile).
     anthropic_api_key: SecretStr | None = Field(
@@ -55,6 +60,8 @@ class Settings(BaseSettings):
             return self.memory_model or self.model
         if role == "judge":
             return self.judge_model or self.model
+        if role == "careful":
+            return self.careful_model or self.model
         return self.model
 
     @property

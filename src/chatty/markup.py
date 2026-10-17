@@ -5,6 +5,7 @@ The speaker writes plain text with three optional tags:
     <pause>short inner thought</pause>   hesitation shown (or hidden) above the reply
     <split>                              starts another chat bubble
     <react>😂</react>                    a reaction instead of (or before) words
+    <care>support:mental_health</care>   a signal for the app's care notice; never shown
 
 Chunks arrive at arbitrary boundaries, so anything that could still become a tag is
 held back until it can be decided. Unknown tags pass through as literal text.
@@ -13,10 +14,10 @@ held back until it can be decided. Unknown tags pass through as literal text.
 from dataclasses import dataclass
 from typing import Literal
 
-TAGS = ("<pause>", "</pause>", "<split>", "<react>", "</react>")
+TAGS = ("<pause>", "</pause>", "<split>", "<react>", "</react>", "<care>", "</care>")
 _MAX_TAG = max(len(t) for t in TAGS)
 
-PieceKind = Literal["thought", "thought_done", "bubble", "text", "reaction"]
+PieceKind = Literal["thought", "thought_done", "bubble", "text", "reaction", "care"]
 
 
 @dataclass(frozen=True)
@@ -28,10 +29,12 @@ class Piece:
 class MarkupParser:
     def __init__(self) -> None:
         self._buf = ""
-        self._mode: Literal["text", "thought", "react"] = "text"
+        self._mode: Literal["text", "thought", "react", "care"] = "text"
         self._bubble_open = False
         self._pending_ws = ""
         self._react = ""
+        self._care = ""
+        self._care_return: Literal["text", "thought"] = "text"
 
     def feed(self, chunk: str) -> list[Piece]:
         self._buf += chunk
@@ -65,6 +68,8 @@ class MarkupParser:
             out.append(Piece("thought_done"))
         elif self._mode == "react":
             self._flush_react(out)
+        elif self._mode == "care":
+            self._flush_care(out)
         self._mode = "text"
         return out
 
@@ -83,6 +88,14 @@ class MarkupParser:
         elif tag == "</react>" and self._mode == "react":
             self._mode = "text"
             self._flush_react(out)
+        elif tag == "<care>" and self._mode in ("text", "thought"):
+            # Allowed inside an aside too; the aside resumes after it.
+            self._care_return = self._mode
+            self._mode = "care"
+            self._care = ""
+        elif tag == "</care>" and self._mode == "care":
+            self._mode = self._care_return
+            self._flush_care(out)
         # A tag in the wrong place is dropped rather than shown to the user.
 
     def _flush_react(self, out: list[Piece]) -> None:
@@ -91,6 +104,12 @@ class MarkupParser:
             out.append(Piece("reaction", reaction))
         self._react = ""
 
+    def _flush_care(self, out: list[Piece]) -> None:
+        signal = self._care.strip()
+        if signal:
+            out.append(Piece("care", signal[:60]))
+        self._care = ""
+
     def _emit(self, text: str, out: list[Piece]) -> None:
         if self._mode == "thought":
             if text:
@@ -98,6 +117,9 @@ class MarkupParser:
             return
         if self._mode == "react":
             self._react += text
+            return
+        if self._mode == "care":
+            self._care += text
             return
         # Bubble text: drop leading whitespace, and hold trailing whitespace until more
         # visible text follows so a bubble never ends in stray newlines.

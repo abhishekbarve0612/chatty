@@ -59,6 +59,8 @@ class Check(BaseModel):
     reply_lacks: str | None = None  # regex
     event: Literal["reaction", "thought", "bubble"] | None = None  # the reply produced one
     effort: str | None = None  # the effort level the reply was requested at
+    # The care notice this turn showed: "none", a level ("support"), or level:category.
+    care: str | None = None
     judge: str | None = None  # a rubric in plain words
     # Memory, for the current character. Text matches are case-insensitive substrings of
     # any note (gist, detail, names), thread, canon item or the last summary.

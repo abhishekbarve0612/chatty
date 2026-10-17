@@ -145,5 +145,10 @@ async def test_interrupted_jobs_resume_after_a_restart(store, clock):
 def test_diagnostics_endpoint_reports_models_and_jobs(settings):
     with TestClient(create_app(settings, provider=FakeProvider())) as client:
         body = client.get("/api/diagnostics").json()
-    assert body["models"] == {"speaker": "fake", "memory": "fake", "judge": "fake"}
+    assert body["models"] == {
+        "speaker": "fake",
+        "memory": "fake",
+        "judge": "fake",
+        "careful": "fake",
+    }
     assert body["jobs"] == []

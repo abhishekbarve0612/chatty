@@ -107,7 +107,7 @@ INTERVIEW = consolidated(
         }
     ],
     threads=[{"op": "add", "summary": "Razorpay interview", "due_on": "2026-10-22"}],
-    canon=[{"kind": "opinion", "content": "Thinks system design rounds are mostly theatre"}],
+    canon=[{"kind": "opinion", "content": "Thinks mornings are a punishment invented by bakers"}],
     relationship={"support_style": "vent", "boundaries_add": ["don't bring up my ex"]},
     summary="They told me about the Razorpay interview and went to bed nervous.",
 )
@@ -153,7 +153,7 @@ async def test_recall_brings_memory_back_days_later(world):
 
     await w.say("priya called me today")
     assert "Has a backend interview at Razorpay" in w.volatile  # through the person
-    assert "Thinks system design rounds are mostly theatre" in w.slow
+    assert "Thinks mornings are a punishment invented by bakers" in w.slow
     assert "don't bring up my ex" in w.slow
     assert "mostly want to be heard" in w.slow
     # The transcript was light and is gone; the remembered summary stands in for it.
@@ -413,3 +413,21 @@ def test_the_last_summary_fades_after_two_weeks():
 
     assert "We laughed about the cat." in context(13)
     assert "We laughed about the cat." not in context(15)
+
+
+async def test_canon_that_carries_their_details_is_dropped(world):
+    leaky = consolidated(
+        notes=[{"op": "add", "kind": "preference", "gist": "Their favourite colour is teal"}],
+        canon=[
+            {"kind": "self_fact", "content": "Remembers that their favourite colour is teal"},
+            {"kind": "self_fact", "content": "Said they'd quiz the user about colours"},
+            {"kind": "promise", "content": "Will ask about teal next time"},
+            {"kind": "self_fact", "content": "Own favourite colour is the white of plum blossoms"},
+        ],
+    )
+    w = world(memory_json=[leaky])
+    await w.say("random fact about me, my favourite colour is teal")
+    await w.later(minutes=31)
+    canon = [c.content for c in await w.conv.memory.canon(P)]
+    assert canon == ["Own favourite colour is the white of plum blossoms"]
+    assert len(await w.conv.memory.notes(P)) == 1

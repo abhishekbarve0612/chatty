@@ -103,10 +103,11 @@ class ModelRoles:
     speaker: Provider
     memory: Provider
     judge: Provider
+    careful: Provider
 
     def distinct(self) -> list[Provider]:
         seen: list[Provider] = []
-        for p in (self.speaker, self.memory, self.judge):
+        for p in (self.speaker, self.memory, self.judge, self.careful):
             if not any(p is s for s in seen):
                 seen.append(p)
         return seen
@@ -115,7 +116,7 @@ class ModelRoles:
 def build_roles(settings: Settings, speaker: Provider | None = None) -> ModelRoles:
     """A provider passed in (tests, embedding) serves every role."""
     if speaker is not None:
-        return ModelRoles(speaker, speaker, speaker)
+        return ModelRoles(speaker, speaker, speaker, speaker)
     by_model: dict[str, Provider] = {}
 
     def get(role: Role) -> Provider:
@@ -124,7 +125,7 @@ def build_roles(settings: Settings, speaker: Provider | None = None) -> ModelRol
             by_model[model] = build_provider(settings, role)
         return by_model[model]
 
-    return ModelRoles(get("speaker"), get("memory"), get("judge"))
+    return ModelRoles(get("speaker"), get("memory"), get("judge"), get("careful"))
 
 
 def attach_memory(
@@ -167,7 +168,7 @@ def create_app(
         roles = build_roles(settings, provider)
         speaker = roles.speaker
         jobs = JobRunner(store, clock=lambda: datetime.now(UTC))
-        conversation = Conversation(settings, store, speaker, jobs=jobs)
+        conversation = Conversation(settings, store, speaker, jobs=jobs, careful=roles.careful)
         attach_memory(jobs, store, conversation, roles.memory, settings)
         app.state.conversation = conversation
         app.state.provider = speaker
@@ -233,6 +234,7 @@ def create_app(
                 "speaker": roles.speaker.model,
                 "memory": roles.memory.model,
                 "judge": roles.judge.model,
+                "careful": roles.careful.model,
             },
             "recall": {"samples": len(timings), "p50_ms": pct(0.5), "p95_ms": pct(0.95)},
             **await request.app.state.jobs.diagnostics(),
@@ -382,6 +384,13 @@ def create_app(
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
+
+    @app.post("/api/care/{notice_id}/dismiss")
+    async def dismiss_care(notice_id: int, request: Request) -> dict:
+        notice = await conv(request).dismiss_care(notice_id)
+        if notice is None:
+            raise TurnRejected("not_found", "No such notice.", 404)
+        return notice
 
     @app.post("/api/conversation/end")
     async def end_conversation(request: Request) -> dict:

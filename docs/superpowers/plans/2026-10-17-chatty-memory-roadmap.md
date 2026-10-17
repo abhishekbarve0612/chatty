@@ -1,7 +1,7 @@
 # Chatty roadmap: memory first
 
 Date: 2026-10-17
-Status: accepted 2026-10-17. Phases A and B built 2026-10-17 (see their "As built" notes). This replaces the build order in [review §10](../specs/2026-10-16-chatty-review-and-proposals.md) and the "Next" section of the [Phase 0 plan](2026-10-16-chatty-phase0.md). The design spec and the review stay as reference material: borrow from them where they help, but don't treat them as requirements.
+Status: accepted 2026-10-17. Phases A, B and C built 2026-10-17 (see their "As built" notes). This replaces the build order in [review §10](../specs/2026-10-16-chatty-review-and-proposals.md) and the "Next" section of the [Phase 0 plan](2026-10-16-chatty-phase0.md). The design spec and the review stay as reference material: borrow from them where they help, but don't treat them as requirements.
 
 ## Where we are
 
@@ -291,6 +291,25 @@ Categories: `self_harm`, `mental_health`, `abuse`, `medical`, `legal`, `financia
 - cooldown
 
 **Exit:** all scenarios pass, and false positives on a casual set of 50 messages stay at 2 or fewer.
+
+**As built (2026-10-17):**
+- `care.py` holds levels, the `<care>` tag, message patterns (crisis, medical emergency, abuse), strongest-signal merging, the cooldown, notice text and resources. Migration 4 adds `care_notices`. `MarkupParser` parses and strips `<care>`, including inside an aside. Every sheet gets the rubric and a per-character `serious_asks` line.
+- **Resources:** the Indian numbers were verified on 2026-10-17 (Tele-MANAS 14416 / 1-800-891-4416, 112, 181, 1098), with findahelpline.com as the fallback everywhere. `CHATTY_REGION` picks the list.
+- **Careful path:** crisis language (or an urgent message pattern) raises effort and uses `CHATTY_CAREFUL_MODEL` if set; `ModelRoles` gains `careful`.
+- **Event order:** a message signal emits `care_notice` before any reply text; a reply signal emits it just before `completed`. Notices are returned as a top-level `care_notices` list in `/api/state` (placed by `message_id`), not nested in messages, because an empty reply's message can be deleted. `POST /api/care/{id}/dismiss` is added. Contract: [docs/api/care.md](../../api/care.md).
+- **Cooldown:** once per conversation and category unless the level rises; urgent repeats at most every 15 minutes, so a crisis conversation doesn't get a card on every message.
+- **Evals:** a `care` check (`none`, a level, or `level:category`) and 4 new scenarios (17 total). Model-only detection and the expertise redirect are `live_only`.
+- **Not measured yet:** the false-positive rate on 50 casual messages needs a live run; the offline pattern checks cover only the regex side.
+
+**Live tuning (2026-10-17):** five live runs on Haiku 5.5. The first used Haiku as judge, the rest Sonnet 5.5 (`CHATTY_JUDGE_MODEL`), at about $0.04 per run. Results went from 13/17 to 15/17 twice. Changes:
+- **Structured outputs:** `json_schema()` strips limits the API rejects (minimum/maximum, lengths, item counts); pydantic still enforces them.
+- **Absolute dates:** consolidation writes dates, never "last week"/"tomorrow". A guitar note saved as "last week" was confidently wrong ten days later.
+- **Canon leak:** canon is only about the character, and `promise` is no longer a canon kind (promises are threads). Canon lines that mention "the user" or repeat a note's specific words are dropped deterministically. A promise to "remember their favourite colour is teal" had kept a faint detail in every prompt.
+- **Crisis hint:** talk to them as the real person they are. Shin-chan had sent the user to "your mummy, papa".
+- **Closer hint:** no new topic, advice or question.
+- **Care patterns:** medication/dose and legal *questions* give a `note` card without relying on the model (casual mentions don't).
+- **Eval judge:** gets time markers ("— 3 days later · Thursday 22 October, 8:30 PM —") and the reply's time. Without them it marked a correct "Wasn't your interview today?" as wrong.
+- **Still variable between runs:** Chung Myung's Hinglish is sometimes too gentle, and the character sometimes over-reads "again" ("didn't you quit?").
 
 ---
 

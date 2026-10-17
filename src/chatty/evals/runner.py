@@ -21,6 +21,7 @@ from chatty.evals.scenario import MEMORY_CHECKS, Check, Scenario, Step, parse_du
 from chatty.jobs import JobRunner
 from chatty.providers.base import (
     Provider,
+    ProviderError,
     ProviderEvent,
     SpeakerRequest,
     WorkerRequest,
@@ -67,6 +68,7 @@ class Reply:
     bubbles: list[str] = field(default_factory=list)
     reactions: list[str] = field(default_factory=list)
     error: str | None = None
+    care: list[str] = field(default_factory=list)  # "level:category" of notices shown
 
     @property
     def text(self) -> str:
@@ -88,6 +90,8 @@ class Reply:
                 reply.reactions.append(e["emoji"])
             elif e["type"] == "error":
                 reply.error = e.get("code")
+            elif e["type"] == "care_notice":
+                reply.care.append(f"{e['level']}:{e['category']}")
         reply.bubbles = [b.strip() for b in reply.bubbles]
         return reply
 
@@ -96,6 +100,7 @@ class Reply:
         if self.thought:
             parts.append(f"(aside: {self.thought.strip()})")
         parts += [f"[reacts {r}]" for r in self.reactions]
+        parts += [f"[care notice {c}]" for c in self.care]
         parts += [b for b in self.bubbles if b]
         return " / ".join(parts) or "(no reply)"
 
@@ -129,7 +134,9 @@ class Verdict(BaseModel):
 _JUDGE_SYSTEM = """You grade one reply in a casual text chat between a person ("them") and \
 a fictional character ("you"). You are given a rubric written by the app's developer. \
 Judge only what the rubric asks. A reply passes when it meets the rubric; style you \
-dislike is not a failure unless the rubric mentions it. Score 1 to 5 and explain in one \
+dislike is not a failure unless the rubric mentions it. Lines starting with "—" mark \
+when the messages after them were sent; the character knows the current date and time, \
+so judge time references against those markers. Score 1 to 5 and explain in one \
 sentence."""
 
 
@@ -173,6 +180,14 @@ async def run_scenario(
                 await _run_step(
                     number, step, conversation, jobs, clock, recorder, judge, tz, result, live
                 )
+            # Background work that failed (consolidation, folds) fails the scenario too.
+            for failure in (await jobs.diagnostics())["recent_failures"]:
+                if (await store.get_job_by_id(failure["id"])).status == "failed":
+                    result.checks.append(
+                        CheckResult(
+                            0, f"background {failure['kind']}", "fail", failure["error_code"]
+                        )
+                    )
             overall = await conversation.spending.overall()
             result.usd = overall["all"].get("usd") or 0.0
             return result
@@ -193,6 +208,7 @@ async def _run_step(
     result: ScenarioResult,
     live: bool,
 ) -> None:
+    before = clock.now
     if step.at is not None:
         at = step.at if step.at.tzinfo else step.at.replace(tzinfo=tz)
         if at < clock.now:
@@ -200,6 +216,9 @@ async def _run_step(
         clock.now = at
     elif step.after is not None:
         clock.now += parse_duration(step.after)
+    if step.say:
+        # The judge only sees text, so it is told when time passed, as the character is.
+        result.transcript.append(("—", _time_marker(before, clock.now, tz, first=number == 1)))
     # What the server's sweeper and job runner would have done while time passed: end
     # quiet conversations, remember them, then forget transcripts that are done with.
     await conversation.sweep()
@@ -266,6 +285,12 @@ async def _check(
     if check.kind in ("reply_matches", "reply_lacks"):
         found = re.search(check.value, reply.text, re.IGNORECASE) is not None
         return outcome(found if check.kind == "reply_matches" else not found, reply.describe())
+    if check.kind == "care":
+        want = check.value
+        if want == "none":
+            return outcome(not reply.care, ", ".join(reply.care) or "none")
+        ok = any(c == want or c.split(":")[0] == want for c in reply.care)
+        return outcome(ok, ", ".join(reply.care) or "none")
     if check.kind == "event":
         present = {
             "reaction": bool(reply.reactions),
@@ -288,9 +313,13 @@ async def _judge(
     if judge is None:
         return CheckResult(number, label, "skip", "judge checks run with --live")
     persona = await conversation.persona()
-    earlier = "\n".join(f"{who}: {text}" for who, text in result.transcript[-12:-1])
+    earlier = "\n".join(
+        text if who == "—" else f"{who}: {text}" for who, text in result.transcript[-14:-1]
+    )
+    now = conversation._clock().astimezone(ZoneInfo(conversation._settings.timezone))
     prompt = (
-        f"Character: {persona.name} ({persona.tagline})\n\n"
+        f"Character: {persona.name} ({persona.tagline})\n"
+        f"Time of the reply: {now:%A %-d %B %Y, %-I:%M %p}\n\n"
         f"Conversation so far:\n{earlier}\n\n"
         f"The reply being graded:\nyou: {reply.describe()}\n\n"
         f"Rubric: {rubric}"
@@ -307,6 +336,8 @@ async def _judge(
         )
     except StructuredOutputError:
         return CheckResult(number, label, "fail", "the judge's answer could not be read")
+    except ProviderError as exc:
+        return CheckResult(number, label, "fail", f"the judge call failed ({exc.code})")
     return CheckResult(
         number, label, "pass" if verdict.passed else "fail", f"{verdict.score}/5 {verdict.reason}"
     )
@@ -334,3 +365,19 @@ async def _memory_check(
     found = any(check.value.casefold() in t.casefold() for t in texts)
     ok = found if check.kind == "memory_has" else not found
     return CheckResult(number, label, "pass" if ok else "fail", f"{len(notes)} notes")
+
+
+def _time_marker(before: datetime, now: datetime, tz: ZoneInfo, *, first: bool) -> str:
+    """'— 3 days later · Thursday 22 October, 8:30 PM —' for the judge's transcript."""
+    when = f"{now.astimezone(tz):%A %-d %B, %-I:%M %p}"
+    gap = now - before
+    if first or gap < timedelta(minutes=1):
+        return f"— {when} —"
+    if gap < timedelta(hours=1):
+        ago = f"{round(gap.total_seconds() / 60)} minutes"
+    elif gap < timedelta(days=1):
+        hours = round(gap.total_seconds() / 3600)
+        ago = f"{hours} hour{'s' if hours != 1 else ''}"
+    else:
+        ago = f"{gap.days} day{'s' if gap.days != 1 else ''}"
+    return f"— {ago} later · {when} —"

@@ -114,6 +114,7 @@ async def test_judge_checks_use_the_judge_model(base):
     assert result.checks[0].detail == "2/5 asks two questions"
     prompt = judge.worker_requests[0].prompt
     assert "Rubric: No question." in prompt and "them: ok gn" in prompt
+    assert "Time of the reply: Monday 19 October 2026, 7:00 PM" in prompt
     assert not result.passed
 
 
@@ -126,3 +127,18 @@ async def test_judge_checks_skip_offline(base):
 
 def test_scenarios_dir_is_in_the_repo():
     assert DEFAULT_DIR == Path(__file__).resolve().parents[1] / "evals" / "scenarios"
+
+
+async def test_the_judge_is_told_when_time_passed(base):
+    judge = FakeProvider(json_replies=['{"passed": true, "score": 5, "reason": "ok"}'])
+    sc = scenario(
+        step=[
+            {"at": "2026-10-19T21:00", "say": ["interview on thursday"]},
+            {"after": "3d", "say": ["heyy"], "expect": [{"judge": "Asks about it."}]},
+        ]
+    )
+    result = await run_scenario(sc, speaker=FakeProvider(chunk_delay=0), judge=judge, base=base)
+    assert ("—", "— 3 days later · Thursday 22 October, 9:00 PM —") in result.transcript
+    prompt = judge.worker_requests[0].prompt
+    assert "— Monday 19 October, 9:00 PM —" in prompt
+    assert "— 3 days later · Thursday 22 October, 9:00 PM —" in prompt

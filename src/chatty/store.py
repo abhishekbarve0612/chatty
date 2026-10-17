@@ -480,6 +480,41 @@ class Store:
         rows = await self._run(lambda: self._conn.execute(sql, params).fetchall())
         return [_totals_dict(r) for r in rows if r["calls"]]
 
+    # care notices
+
+    async def add_care_notice(
+        self, session_id: str, message_id: int | None, level: str, category: str, now: datetime
+    ) -> int:
+        def q():
+            return self._conn.execute(
+                "INSERT INTO care_notices(session_id, message_id, level, category, created_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (session_id, message_id, level, category, _ts(now)),
+            ).lastrowid
+
+        return await self._run(q)
+
+    async def care_notices(self, session_id: str) -> list[dict]:
+        def q():
+            return self._conn.execute(
+                "SELECT * FROM care_notices WHERE session_id = ? ORDER BY id", (session_id,)
+            ).fetchall()
+
+        return [dict(r) for r in await self._run(q)]
+
+    async def dismiss_care_notice(self, notice_id: int, now: datetime) -> dict | None:
+        def q():
+            self._conn.execute(
+                "UPDATE care_notices SET dismissed_at = COALESCE(dismissed_at, ?) WHERE id = ?",
+                (_ts(now), notice_id),
+            )
+            return self._conn.execute(
+                "SELECT * FROM care_notices WHERE id = ?", (notice_id,)
+            ).fetchone()
+
+        row = await self._run(q)
+        return dict(row) if row else None
+
     # background jobs
 
     async def enqueue_job(
@@ -573,6 +608,13 @@ class Store:
             return cur.rowcount
 
         return await self._run(q)
+
+    async def get_job_by_id(self, job_id: int) -> JobRow | None:
+        def q():
+            return self._conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+
+        row = await self._run(q)
+        return _job(row) if row else None
 
     async def get_job(self, key: str) -> JobRow | None:
         def q():

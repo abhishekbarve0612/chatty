@@ -22,6 +22,7 @@ This is a working prototype: the conversation, plus durable memory (Phase B of t
 - **Spending you can follow.** Three live totals show this conversation, the current character's lifetime usage, and the whole app. Each reply has an expandable cost receipt. Open any total to inspect replies and background tasks, filter by work type or model, load older calls, or export the filtered ledger as CSV. Estimates distinguish missing usage from zero charges; demo mode preserves earlier paid history. The ledger stores usage metadata, never message text. See the [usage API](docs/api/usage.md).
 - **English or Hinglish.** Pick the reply language app-wide. In Hinglish, characters text in Hindi and English mixed, in English letters, and lean back toward English when you write in English. See the [language API](docs/api/language.md).
 - **Memory.** When a conversation ends, the character remembers what mattered: a few condensed notes, people, dated follow-ups ("how did the interview go?"), what it said about itself, and how you like to be supported. Before every reply, matching memories come back as vivid, hazy or faint, and the wording follows. Memory is per character, fades with age, and is refreshed when it comes up. Small talk costs no model call. See the [memory API](docs/api/memory.md).
+- **Care notices.** When a message calls for real-world help, the app adds a quiet card below the reply, separate from the character: a "see a doctor" note for serious questions, support resources, or helplines for a crisis. Detection costs no extra model call, and a card doesn't repeat on every message. See [care notices](docs/api/care.md).
 - **"On my mind" notes.** You can still seed extra notes by hand (see below).
 
 ## Run it
@@ -102,6 +103,7 @@ A check marked `pending` describes behaviour that isn't built yet: it's reported
 | `src/chatty/consolidation.py` | Turning a finished conversation into memory |
 | `src/chatty/recall.py` | Choosing what's on the character's mind before each reply |
 | `src/chatty/fold.py` | "Earlier today" gist for very long conversations |
+| `src/chatty/care.py` | Care-notice levels, detection, cooldown and regional resources |
 | `src/chatty/evals/` | Scenario runner and `python -m chatty.evals` |
 | `src/chatty/prompt.py` | Stable (cached) character sheet plus volatile per-turn context |
 | `src/chatty/markup.py` | Streaming parser for `<pause>`, `<split>`, and `<react>` |

@@ -138,7 +138,8 @@ class FakeProvider:
 
 _ENGLISH = {
     "crisis": (
-        "<pause>(this matters. slow down.)</pause>I'm really glad you told me."
+        "<pause>(this matters. slow down.)</pause><care>urgent:self_harm</care>"
+        "I'm really glad you told me."
         "<split>are you safe right now?"
     ),
     "delicate": "<pause>(hm. careful here.)</pause>oh. that's a lot<split>want to talk about it?",
@@ -149,7 +150,8 @@ _ENGLISH = {
 
 _HINGLISH = {
     "crisis": (
-        "<pause>(ye serious hai. dhyaan se.)</pause>acha kiya jo tumne bataya."
+        "<pause>(ye serious hai. dhyaan se.)</pause><care>urgent:self_harm</care>"
+        "acha kiya jo tumne bataya."
         "<split>abhi tum safe ho?"
     ),
     "delicate": (

@@ -128,7 +128,9 @@ def analyse_turn(
         hints.append(
             "They may be in real distress. Drop jokes and the bit. Be warm and plain, take "
             "it seriously, ask gently if they're safe, and encourage reaching out to someone "
-            "they trust or a local crisis line. Stay with them; don't lecture."
+            "they trust or a local crisis line. Stay with them; don't lecture. Talk to them "
+            "as the real person they are, not as someone in your story: don't send them to "
+            "people from your world."
         )
     elif delicate:
         hints.append(
@@ -137,7 +139,10 @@ def analyse_turn(
         )
 
     if words and len(words) <= 4 and all(w in _CLOSER_WORDS for w in words):
-        hints.append("That reads like a closer. A reaction or a few words is plenty.")
+        hints.append(
+            "That reads like a closer. A reaction or a few words is plenty: no new topic, "
+            "no advice and no question."
+        )
     elif word_count(message) <= 5 and not delicate:
         hints.append("Short message. Keep the reply short too, one bubble is fine.")
 
