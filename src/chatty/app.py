@@ -18,6 +18,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from chatty import embeddings
 from chatty.config import Role, Settings
 from chatty.conversation import Conversation, TurnRejected
 from chatty.jobs import JobRunner
@@ -135,6 +136,7 @@ def attach_memory(
     provider: Provider,
     settings: Settings,
     clock=None,
+    vectors=None,
 ) -> None:
     """Register the background memory work: consolidation and conversation folds."""
     from chatty.consolidation import Consolidator
@@ -148,6 +150,7 @@ def attach_memory(
         tz=ZoneInfo(settings.timezone),
         effort=settings.memory_effort,
         clock=clock or (lambda: datetime.now(UTC)),
+        vectors=vectors,
     )
     folder = Folder(store, provider, conversation.spending, effort=settings.memory_effort)
     jobs.register("consolidation", consolidator.run)
@@ -168,8 +171,12 @@ def create_app(
         roles = build_roles(settings, provider)
         speaker = roles.speaker
         jobs = JobRunner(store, clock=lambda: datetime.now(UTC))
-        conversation = Conversation(settings, store, speaker, jobs=jobs, careful=roles.careful)
-        attach_memory(jobs, store, conversation, roles.memory, settings)
+        embedder = embeddings.build(settings.embeddings, settings.data_dir)
+        vectors = embeddings.Vectors(store, embedder) if embedder else None
+        conversation = Conversation(
+            settings, store, speaker, jobs=jobs, careful=roles.careful, vectors=vectors
+        )
+        attach_memory(jobs, store, conversation, roles.memory, settings, vectors=vectors)
         app.state.conversation = conversation
         app.state.provider = speaker
         app.state.roles = roles
@@ -237,6 +244,16 @@ def create_app(
                 "careful": roles.careful.model,
             },
             "recall": {"samples": len(timings), "p50_ms": pct(0.5), "p95_ms": pct(0.95)},
+            "late_recall": (
+                {
+                    "model": deep._vectors.embedder.name,
+                    "searches": deep.searched,
+                    "surfaced": deep.fired,
+                    "last_ms": round(deep.last_ms, 1) if deep.last_ms is not None else None,
+                }
+                if (deep := conv(request).deep)
+                else None
+            ),
             **await request.app.state.jobs.diagnostics(),
         }
 

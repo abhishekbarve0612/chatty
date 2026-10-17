@@ -272,6 +272,19 @@ class Memory:
         )
         return faded[:limit]
 
+    async def entity_ids_for(self, note_ids: list[int]) -> list[int]:
+        if not note_ids:
+            return []
+        marks = ", ".join("?" for _ in note_ids)
+
+        def q(conn: sqlite3.Connection):
+            return conn.execute(
+                f"SELECT DISTINCT entity_id FROM note_entities WHERE note_id IN ({marks})",
+                tuple(note_ids),
+            ).fetchall()
+
+        return [r[0] for r in await self._store.run(q)]
+
     async def pinned(self, persona_id: str) -> list[Note]:
         def q(conn: sqlite3.Connection):
             return conn.execute(

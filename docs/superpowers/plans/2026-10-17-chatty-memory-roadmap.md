@@ -1,7 +1,7 @@
 # Chatty roadmap: memory first
 
 Date: 2026-10-17
-Status: accepted 2026-10-17. Phases A–D built 2026-10-17 (see their "As built" notes). This replaces the build order in [review §10](../specs/2026-10-16-chatty-review-and-proposals.md) and the "Next" section of the [Phase 0 plan](2026-10-16-chatty-phase0.md). The design spec and the review stay as reference material: borrow from them where they help, but don't treat them as requirements.
+Status: accepted 2026-10-17. Phases A–E built 2026-10-17 (see their "As built" notes). This replaces the build order in [review §10](../specs/2026-10-16-chatty-review-and-proposals.md) and the "Next" section of the [Phase 0 plan](2026-10-16-chatty-phase0.md). The design spec and the review stay as reference material: borrow from them where they help, but don't treat them as requirements.
 
 ## Where we are
 
@@ -405,6 +405,19 @@ A hit on an entity or note spreads a decaying boost one hop to notes linked thro
 - At most once every 6 turns. It is dropped if the topic has moved on (low overlap with the next message).
 
 **Eval scenarios added:** indirect references; the late-recall cap; no stale late recall after a topic change. Compare recall hit rate with and without vectors on the scenario set, and keep vectors only if they help.
+
+**As built (2026-10-17):**
+- **Embeddings are an optional extra** (`uv sync --extra embeddings`, fastembed/ONNX) behind `CHATTY_EMBEDDINGS=auto|off|hash|<model>`. Without the extra, recall is keyword-only. `hash` is a deterministic stand-in for tests.
+- **Storage:** a `note_vectors` table (migration 6), with each vector tagged by model and note revision so edits, blurs and model changes re-embed. Search is brute-force cosine with numpy (a few ms for thousands of notes). This replaces the planned `sqlite-vec`: no native extension to load, and no index is needed at personal scale.
+- **Model choice, measured by `python -m chatty.evals.recall_bench`** on 16 indirect cues and 6 unrelated ones:
+  - keywords alone: 2/16
+  - `paraphrase-multilingual-MiniLM-L12-v2`: 9/16, but 2 confident wrong notes on Romanized Hinglish
+  - `BAAI/bge-small-en-v1.5` (default, 67 MB) with a lead-over-runner-up rule (≥ 0.55 and ≥ 0.08 ahead, background floor 0.50): 8/16, 0 wrong, 0 false alarms
+
+  Neither model understands Romanized Hinglish associatively; keyword recall still covers explicit words.
+- **Spreading:** one hop through shared entities, passing 0.3 of the strongest direct hit, scaled by activation (no second salience bonus).
+- **Late recall (`late.py`):** the search runs as a background task after the turn starts (the reply never waits). A hit on the board is excluded. A hit is held for the next turn only, at most once every 6 turns. It is dropped on goodbyes, delicate turns, or a longer message with no shared words. It appears in the volatile part as its own line, and is marked used via `memory_refs` like other memories. Consolidation embeds new notes right away.
+- **Evals:** a scenario-level `requires = ["embeddings"]` (skipped without a real model) and an `--embeddings` flag. 2 scenarios; 22 in total.
 
 ---
 

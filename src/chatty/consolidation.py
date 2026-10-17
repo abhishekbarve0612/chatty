@@ -21,6 +21,7 @@ from zoneinfo import ZoneInfo
 
 from pydantic import AfterValidator, BaseModel, Field, model_validator
 
+from chatty.embeddings import Vectors
 from chatty.memory import (
     Memory,
     Note,
@@ -196,8 +197,10 @@ class Consolidator:
         tz: ZoneInfo,
         effort: str = "low",
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        vectors: Vectors | None = None,
     ) -> None:
         self._clock = clock
+        self._vectors = vectors
         self._store = store
         self._memory = memory
         self._provider = provider
@@ -242,6 +245,11 @@ class Consolidator:
         )
         await self._store.set_consolidation(session.id, "done", now)
         log.info("consolidated a conversation: %s", applied)
+        if self._vectors is not None:
+            try:  # embed what changed now, so late recall finds it next time
+                await self._vectors.index(persona.id)
+            except Exception:
+                log.exception("embedding new memories failed; will retry on next search")
 
     async def _context(
         self, session: SessionRow, persona: Persona, rows: list[MessageRow]

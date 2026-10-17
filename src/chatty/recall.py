@@ -20,6 +20,7 @@ from chatty.memory import Closeness, Memory, Note, Thread, vividness_of
 from chatty.prompt import BoardItem
 
 BOARD_SIZE = 3
+SPREAD = 0.3  # share of a direct hit's score passed to memories about the same people
 BUDGET_SECONDS = 0.05
 
 _WORD = re.compile(r"[\w']+", re.UNICODE)
@@ -155,6 +156,24 @@ class Recall:
             ]
             for note in await self._memory.notes_about(persona_id, mentioned):
                 add(self._note(note, 0.4, now, direct=True))
+
+        if not out_of_time():
+            # Spreading activation, one hop: what this message brought up lights up other
+            # memories about the same people, a little ("how's Priya?" -> her move to Pune).
+            seeds = {
+                int(c.ref.split(":")[1]): c.score
+                for c in found.values()
+                if c.direct and c.ref.startswith("note:")
+            }
+            linked = await self._memory.entity_ids_for(list(seeds))
+            if linked:
+                lift = SPREAD * max(seeds.values())
+                for note in await self._memory.notes_about(persona_id, linked):
+                    if note.id not in seeds:
+                        # Only the inherited share: never more than what lit it up.
+                        linked_note = self._note(note, 0.0, now, direct=False)
+                        linked_note.score = lift * (0.3 + 0.7 * min(note.activation(now), 1.0))
+                        add(linked_note)
 
         if not out_of_time():
             for thread in await self._memory.threads(persona_id, ("open",)):

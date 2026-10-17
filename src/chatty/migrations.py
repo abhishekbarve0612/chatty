@@ -246,7 +246,20 @@ def _dynamics(conn: sqlite3.Connection) -> None:
         conn.execute(statement)
 
 
-MIGRATIONS: tuple[Step, ...] = (_base, _jobs, _memory, _care, _dynamics)
+def _vectors(conn: sqlite3.Connection) -> None:
+    # One embedding per note for associative recall, tied to the model that made it and
+    # the note revision it describes, so edits and model changes trigger re-embedding.
+    conn.execute(
+        """CREATE TABLE note_vectors (
+            note_id INTEGER PRIMARY KEY REFERENCES notes(id) ON DELETE CASCADE,
+            model TEXT NOT NULL,
+            revision INTEGER NOT NULL,
+            vec BLOB NOT NULL
+        )"""
+    )
+
+
+MIGRATIONS: tuple[Step, ...] = (_base, _jobs, _memory, _care, _dynamics, _vectors)
 
 
 def migrate(conn: sqlite3.Connection, steps: tuple[Step, ...] = MIGRATIONS) -> int:

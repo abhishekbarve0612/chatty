@@ -13,8 +13,10 @@ from zoneinfo import ZoneInfo
 
 from chatty import care, mood
 from chatty.config import Settings
+from chatty.embeddings import Vectors
 from chatty.jobs import JobRunner
 from chatty.languages import DEFAULT_LANGUAGE_ID, LANGUAGES, Language
+from chatty.late import DeepRecall, LateRecall, still_fits
 from chatty.markup import MarkupParser, Piece, render
 from chatty.memory import Memory
 from chatty.personas import DEFAULT_PERSONA_ID, PERSONAS, Persona
@@ -79,6 +81,7 @@ class Conversation:
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         jobs: JobRunner | None = None,
         careful: Provider | None = None,
+        vectors: Vectors | None = None,
     ) -> None:
         self._settings = settings
         self._store = store
@@ -90,6 +93,11 @@ class Conversation:
         self._careful = careful or provider
         self.memory = Memory(store)
         self.recall = Recall(self.memory)
+        # Late recall by meaning, when embeddings are available.
+        self.deep = DeepRecall(self.memory, vectors) if vectors is not None else None
+        self._late: dict[str, LateRecall] = {}
+        self._late_used: dict[str, int] = {}
+        self._background: set[asyncio.Task] = set()
         self._tz = ZoneInfo(settings.timezone)
         self._admission = asyncio.Lock()
         self._active: Turn | None = None
@@ -299,6 +307,21 @@ class Conversation:
             )
             # Hand-seeded notes (data/on_my_mind.json) still work, after recalled ones.
             items = [*board.items, *load_board(self._settings.board_path)][:5]
+            user_turn = sum(1 for r in rows if r.role == "user") + 1
+            late = self._late.pop(session.id, None)
+            if late is not None and (
+                any(i.ref == late.item.ref for i in items)
+                or not still_fits(
+                    late,
+                    text,
+                    turn=user_turn,
+                    last_used_turn=self._late_used.get(session.id),
+                    delicate=signals.delicate,
+                )
+            ):
+                late = None
+            if late is not None:
+                self._late_used[session.id] = user_turn
             canon = await self.memory.canon(persona.id)
             current = await self._store.messages(session.id)
             context = VolatileContext(
@@ -317,6 +340,7 @@ class Conversation:
                     if h
                 ),
                 mood=mood_line,
+                late=late.item if late else None,
                 last_summary=relationship.last_summary,
                 last_summary_at=relationship.last_summary_at,
                 fold=session.fold_text,
@@ -349,13 +373,48 @@ class Conversation:
                     session.id,
                     persona.id,
                     reply_id,
-                    items,
+                    [*items, late.item] if late else items,
                     care_signal=early_care,
                     provider=self._careful if careful else self._provider,
                 )
             )
             self._active = turn
+            if self.deep is not None and not signals.crisis:
+                self._search_late(
+                    session.id, persona.id, text, {i.ref for i in items if i.ref}, user_turn, now
+                )
             return turn
+
+    def _search_late(
+        self,
+        session_id: str,
+        persona_id: str,
+        text: str,
+        exclude: set[str],
+        turn: int,
+        now: datetime,
+    ) -> None:
+        """Search by meaning in the background; whatever surfaces waits for the next turn."""
+
+        async def run() -> None:
+            try:
+                found = await self.deep.search(
+                    persona_id, text, exclude=exclude, turn=turn, now=now
+                )
+            except Exception:
+                log.exception("late recall failed")
+                return
+            if found is not None:
+                self._late[session_id] = found
+
+        task = asyncio.create_task(run())
+        self._background.add(task)
+        task.add_done_callback(self._background.discard)
+
+    async def settle(self) -> None:
+        """Wait for background recall to finish (tests and evals, between turns)."""
+        while self._background:
+            await asyncio.gather(*list(self._background), return_exceptions=True)
 
     async def _maybe_fold(self, session: SessionRow, rows: list[MessageRow]) -> None:
         """Once a conversation outgrows the history budget, fold what fell out of it."""
@@ -379,6 +438,9 @@ class Conversation:
     async def shutdown(self) -> None:
         async with self._admission:
             await self._cancel_active()
+        for task in list(self._background):
+            task.cancel()
+        await asyncio.gather(*list(self._background), return_exceptions=True)
 
     async def _cancel_active(self) -> None:
         turn = self._active

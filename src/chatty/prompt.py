@@ -115,6 +115,8 @@ class VolatileContext:
     fold: str | None = None
     # A noticeable departure from the character's usual mood, in plain words.
     mood: str | None = None
+    # A memory that surfaced a beat late, from the last message ("oh wait…").
+    late: BoardItem | None = None
 
 
 # Nobody remembers how a chat from weeks ago ended; past this, notes carry the meaning.
@@ -215,6 +217,13 @@ def volatile_system(ctx: VolatileContext) -> str:
     ):
         when = _ago(ctx.now_local - ctx.last_summary_at.astimezone(ctx.now_local.tzinfo))
         lines.append(f"\nLast time you talked ({when}), roughly: {ctx.last_summary}")
+
+    if ctx.late is not None:
+        lines.append(
+            f"\nSomething just came back to you ({ctx.late.vividness}): {ctx.late.text}. "
+            "If it fits, bring it up naturally, like 'oh wait, that reminds me…'. "
+            "Skip it if the moment has passed."
+        )
 
     if ctx.fold:
         lines.append(f"\nEarlier in this conversation, roughly: {ctx.fold}")

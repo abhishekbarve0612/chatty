@@ -31,6 +31,9 @@ async def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dir", type=Path, default=DEFAULT_DIR)
     parser.add_argument("--out", type=Path, help="write a JSON report here")
     parser.add_argument("-v", "--verbose", action="store_true", help="print transcripts")
+    parser.add_argument(
+        "--embeddings", help="override CHATTY_EMBEDDINGS (auto, off, hash or a model name)"
+    )
     args = parser.parse_args(argv)
 
     scenarios = [s for s in load_dir(args.dir) if not args.match or args.match in s.name]
@@ -39,6 +42,8 @@ async def main(argv: list[str] | None = None) -> int:
         return 2
 
     base = Settings()
+    if args.embeddings:
+        base = base.model_copy(update={"embeddings": args.embeddings})
     if args.live:
         if base.provider == "fake":
             print("--live needs CHATTY_PROVIDER set to a real provider", file=sys.stderr)

@@ -64,7 +64,7 @@ def test_bundled_scenarios_load():
 
 
 async def test_bundled_scenarios_pass_offline():
-    assert await main(["--dir", str(DEFAULT_DIR)]) == 0
+    assert await main(["--dir", str(DEFAULT_DIR), "--embeddings", "hash"]) == 0
 
 
 async def test_time_gaps_follow_the_app_rules(base):

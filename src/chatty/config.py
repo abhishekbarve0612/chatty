@@ -29,6 +29,9 @@ class Settings(BaseSettings):
     region: str = "IN"
     # A light drifting mood per character (mood.py). Off makes every turn start neutral.
     mood: bool = True
+    # Associative recall (embeddings.py): "auto" uses the local model when the
+    # embeddings extra is installed; "off"; "hash" (tests); or a fastembed model name.
+    embeddings: str = "auto"
     # Read from the environment or .env. When unset, the SDK falls back to its own
     # resolution (for example an `ant auth login` profile).
     anthropic_api_key: SecretStr | None = Field(

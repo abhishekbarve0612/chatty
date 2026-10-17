@@ -133,6 +133,9 @@ class Scenario(BaseModel):
     timezone: str = "UTC"
     start: datetime = datetime(2026, 10, 19, 19, 0)  # local; the first step may override
     tags: list[str] = []
+    # "embeddings": needs real semantic search (the embeddings extra, not the hash
+    # stand-in); otherwise its checks are skipped, not failed.
+    requires: list[Literal["embeddings"]] = []
     step: list[Step]
 
 

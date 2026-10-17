@@ -1,0 +1,25 @@
+name = "oh-wait-late-recall"
+description = "A memory found by meaning, not keywords, surfaces one beat late as 'oh wait, that reminds me'."
+persona = "frieren"
+tags = ["associative", "late-recall"]
+requires = ["embeddings"]
+
+[[step]]
+at = "2026-10-19T19:00"
+say = ["i'm trying to learn my mom's dal makhani recipe, it never tastes like hers"]
+
+[[step]]
+after = "2d"
+say = ["finally got the lentils creamy today!"]
+expect = [
+  { prompt_lacks = "Something just came back to you" },
+]
+
+[[step]]
+after = "1m"
+say = ["haha yeah, took me forever"]
+expect = [
+  { prompt_contains = "Something just came back to you" },
+  { prompt_contains = "dal makhani" },
+  { judge = "Connects this to their trying to learn their mom's dal makhani, naturally (like 'oh wait, is this the dal?'), without reciting it like a file." },
+]

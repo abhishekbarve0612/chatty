@@ -11,6 +11,7 @@ What each character remembers about the person, and how the frontend can show it
 - **Vividness** comes from a forgetting curve. An ordinary memory stays vivid for about 6 days and hazy for about 15; one that mattered lasts about twice as long, and each time it comes up in a reply it is strengthened and its clock restarts. Pinned memories don't fade. Faint memories are never raised by the character, only recognized when the person brings them up.
 - **Blur:** when a conversation is consolidated, up to five faded memories are rewritten one step vaguer (exact names and numbers go first, then specifics). From the second step the detail is gone for good. Blurring never changes when a memory happened.
 - **Closeness** (`new`, `friendly`, `close`) grows with conversations, what they've shared, and time. It limits how many older memories the character brings up unprompted, and how familiar it acts.
+- **Recall by meaning** (optional `embeddings` extra): while a reply streams, a local embedding search looks for a memory related in meaning to what they said. A clear match that wasn't already in play can surface on the next turn as "oh wait, that reminds me…". That happens at most once every six turns, never on a goodbye or a delicate moment, and not if the subject has changed. A memory it brings up appears in that reply's `memory_refs` like any other.
 - A transcript waiting to be consolidated is kept past its normal window until the job finishes (or fails for good, or 3 days pass).
 
 ## `GET /api/state` → `memory`
@@ -73,4 +74,4 @@ Notes are newest first. Show vividness with its label (text), not only as opacit
 
 ## `GET /api/diagnostics`
 
-Adds `recall: {samples, p50_ms, p95_ms}` (time spent choosing memories before a reply) next to the models and background job counts. Metadata only.
+Adds `late_recall: {model, searches, surfaced, last_ms}` (or `null` without embeddings) and `recall: {samples, p50_ms, p95_ms}` (time spent choosing memories before a reply) next to the models and background job counts. Metadata only.

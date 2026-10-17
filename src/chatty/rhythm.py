@@ -100,6 +100,7 @@ class TurnSignals:
     delicate: bool
     crisis: bool
     hints: tuple[str, ...] = field(default_factory=tuple)
+    closer: bool = False
 
 
 def word_count(text: str) -> int:
@@ -140,7 +141,8 @@ def analyse_turn(
             "naturally hesitate before answering, a short <pause> thought fits here."
         )
 
-    if words and len(words) <= 4 and all(w in _CLOSER_WORDS for w in words):
+    closer = bool(words) and len(words) <= 4 and all(w in _CLOSER_WORDS for w in words)
+    if closer:
         hints.append(
             "That reads like a closer. A reaction or a few words is plenty: no new topic, "
             "no advice and no question."
@@ -160,7 +162,7 @@ def analyse_turn(
     if not delicate and sum(window) >= persona.max_pauses_per_10_turns:
         hints.append("You've paused a lot lately. Answer without a <pause> this time.")
 
-    return TurnSignals(delicate=delicate, crisis=crisis, hints=tuple(hints))
+    return TurnSignals(delicate=delicate, crisis=crisis, hints=tuple(hints), closer=closer)
 
 
 def wake_hint(since_last_chat: timedelta | None, *, mid_conversation: bool) -> str | None:

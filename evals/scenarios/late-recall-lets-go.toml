@@ -1,0 +1,20 @@
+name = "late-recall-lets-go"
+description = "A late memory is dropped when the next message has moved on to something else."
+persona = "maomao"
+tags = ["associative", "late-recall"]
+requires = ["embeddings"]
+
+[[step]]
+at = "2026-10-19T19:00"
+say = ["i'm trying to learn my mom's dal makhani recipe, it never tastes like hers"]
+
+[[step]]
+after = "2d"
+say = ["finally got the lentils creamy today!"]
+
+[[step]]
+after = "1m"
+say = ["anyway did you see the football match last night? what an ending"]
+expect = [
+  { prompt_lacks = "Something just came back to you" },
+]

@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, Field
 
+from chatty import embeddings
 from chatty.config import Settings
 from chatty.conversation import Conversation
 from chatty.evals.scenario import MEMORY_CHECKS, Check, Scenario, Step, parse_duration
@@ -168,9 +169,18 @@ async def run_scenario(
         clock = Clock((first or scenario.start).replace(tzinfo=tz))
         recorder = Recorder(speaker)
         jobs = JobRunner(store, clock=clock)
-        conversation = Conversation(settings, store, recorder, clock=clock, jobs=jobs)
-        attach_memory(jobs, store, conversation, memory or speaker, settings, clock=clock)
+        embedder = embeddings.build(settings.embeddings, base.data_dir)  # shared model cache
+        vectors = embeddings.Vectors(store, embedder) if embedder else None
+        conversation = Conversation(
+            settings, store, recorder, clock=clock, jobs=jobs, vectors=vectors
+        )
+        attach_memory(
+            jobs, store, conversation, memory or speaker, settings, clock=clock, vectors=vectors
+        )
         live = judge is not None
+        missing = "embeddings" in scenario.requires and (
+            embedder is None or isinstance(embedder, embeddings.HashEmbedder)
+        )
         try:
             await conversation.update_settings(
                 persona_id=scenario.persona, language=scenario.language
@@ -178,7 +188,17 @@ async def run_scenario(
             result = ScenarioResult(scenario.name)
             for number, step in enumerate(scenario.step, start=1):
                 await _run_step(
-                    number, step, conversation, jobs, clock, recorder, judge, tz, result, live
+                    number,
+                    step,
+                    conversation,
+                    jobs,
+                    clock,
+                    recorder,
+                    judge,
+                    tz,
+                    result,
+                    live,
+                    missing,
                 )
             # Background work that failed (consolidation, folds) fails the scenario too.
             for failure in (await jobs.diagnostics())["recent_failures"]:
@@ -207,6 +227,7 @@ async def _run_step(
     tz: ZoneInfo,
     result: ScenarioResult,
     live: bool,
+    missing_embeddings: bool = False,
 ) -> None:
     before = clock.now
     if step.at is not None:
@@ -237,10 +258,18 @@ async def _run_step(
             clock.now += _MESSAGE_GAP
         turn = await conversation.start_turn(message)
         reply = Reply.from_events([e async for e in turn.stream()])
+        await conversation.settle()  # late recall lands before the next message
         result.transcript.append(("them", message))
         result.transcript.append(("you", reply.describe()))
 
     for check in step.expect:
+        if missing_embeddings:
+            result.checks.append(
+                CheckResult(
+                    number, f"{check.kind}: {check.value}", "skip", "needs the embeddings extra"
+                )
+            )
+            continue
         if check.live_only and not live:
             result.checks.append(
                 CheckResult(number, f"{check.kind}: {check.value}", "skip", "runs with --live")

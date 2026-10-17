@@ -23,6 +23,7 @@ This is a working prototype: the conversation, plus durable memory (Phase B of t
 - **English or Hinglish.** Pick the reply language app-wide. In Hinglish, characters text in Hindi and English mixed, in English letters, and lean back toward English when you write in English. See the [language API](docs/api/language.md).
 - **Memory.** When a conversation ends, the character remembers what mattered: a few condensed notes, people, dated follow-ups ("how did the interview go?"), what it said about itself, and how you like to be supported. Before every reply, matching memories come back as vivid, hazy or faint, and the wording follows. Memory is per character, fades with age, and is refreshed when it comes up. Small talk costs no model call. See the [memory API](docs/api/memory.md).
 - **Memory that behaves like memory.** Memories fade on a forgetting curve, last longer when they mattered, and come back stronger each time they come up. Old details blur a step at a time. The friendship grows from new to close, and that changes how familiar the character acts. After a long gap it says "it's been a while" (never a guilt trip). A light mood leans toward what you bring and settles back within hours.
+- **Recall by meaning.** With the optional embeddings extra (`uv sync --extra embeddings`, a 67 MB local model, nothing sent anywhere), memories are also found by meaning: "finally got the lentils creamy" brings back "learning mom's dal makhani" a beat later, as "oh wait, that reminds me…". It's rare by design (at most once every six turns, and dropped if the moment has passed). Memories about the same person light each other up. Without the extra, recall is keyword-only.
 - **Care notices.** When a message calls for real-world help, the app adds a quiet card below the reply, separate from the character: a "see a doctor" note for serious questions, support resources, or helplines for a crisis. Detection costs no extra model call, and a card doesn't repeat on every message. See [care notices](docs/api/care.md).
 - **"On my mind" notes.** You can still seed extra notes by hand (see below).
 
@@ -31,7 +32,7 @@ This is a working prototype: the conversation, plus durable memory (Phase B of t
 Requirements: Python 3.12+ with [uv](https://docs.astral.sh/uv/), and Node 20.19+, 22.12+, or a current supported release.
 
 ```bash
-uv sync
+uv sync                              # add --extra embeddings for recall by meaning
 npm --prefix web install
 npm --prefix web run build          # the backend serves web/dist
 cp .env.example .env                # then edit if you like
@@ -90,6 +91,8 @@ uv run python -m chatty.evals --live   # the configured models; judge checks run
 uv run python -m chatty.evals -k returns -v
 ```
 
+`uv run python -m chatty.evals.recall_bench [--model …]` compares keyword and embedding recall on fixed cues and prints wrong-note and false-alarm counts per threshold (local, free).
+
 A check marked `pending` describes behaviour that isn't built yet: it's reported, doesn't fail the run, and is flagged when it starts passing. `GET /api/diagnostics` shows the configured models and background job counts (metadata only).
 
 ## Layout
@@ -103,6 +106,8 @@ A check marked `pending` describes behaviour that isn't built yet: it's reported
 | `src/chatty/memory.py` | Notes, people, threads, canon and relationship; vividness |
 | `src/chatty/consolidation.py` | Turning a finished conversation into memory |
 | `src/chatty/recall.py` | Choosing what's on the character's mind before each reply |
+| `src/chatty/embeddings.py` | Local embeddings and note vectors (optional extra) |
+| `src/chatty/late.py` | Late recall: "oh wait, that reminds me…" |
 | `src/chatty/fold.py` | "Earlier today" gist for very long conversations |
 | `src/chatty/care.py` | Care-notice levels, detection, cooldown and regional resources |
 | `src/chatty/evals/` | Scenario runner and `python -m chatty.evals` |
