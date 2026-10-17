@@ -24,9 +24,9 @@ conversation; a longer one starts a new one, exactly as in the app.
 
 import re
 import tomllib
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, model_validator
 
@@ -60,24 +60,40 @@ class Check(BaseModel):
     event: Literal["reaction", "thought", "bubble"] | None = None  # the reply produced one
     effort: str | None = None  # the effort level the reply was requested at
     judge: str | None = None  # a rubric in plain words
+    # Memory, for the current character. Text matches are case-insensitive substrings of
+    # any note (gist, detail, names), thread, canon item or the last summary.
+    memory_has: str | None = None
+    memory_lacks: str | None = None
+    thread_due: date | None = None  # an open thread is due that day
+    notes_at_most: int | None = None
+    # Only meaningful with a real model (offline consolidation is a crude stand-in).
+    live_only: bool = False
     # Behaviour that isn't built yet, with the reason. A pending check that fails is
     # reported but doesn't fail the run; one that passes is flagged so it can be promoted.
     pending: str | None = None
 
     @model_validator(mode="after")
     def _one_field(self) -> "Check":
-        set_fields = [k for k, v in self.model_dump(exclude={"pending"}).items() if v is not None]
+        set_fields = [k for k, v in self.model_dump(exclude=_FLAGS).items() if v is not None]
         if len(set_fields) != 1:
             raise ValueError(f"each check sets exactly one field, got {set_fields or 'none'}")
         return self
 
     @property
     def kind(self) -> str:
-        return next(k for k, v in self.model_dump(exclude={"pending"}).items() if v is not None)
+        return next(k for k, v in self.model_dump(exclude=_FLAGS).items() if v is not None)
 
     @property
-    def value(self) -> str:
+    def value(self) -> Any:
         return getattr(self, self.kind)
+
+    @property
+    def needs_reply(self) -> bool:
+        return self.kind not in MEMORY_CHECKS
+
+
+_FLAGS = {"pending", "live_only"}
+MEMORY_CHECKS = frozenset({"memory_has", "memory_lacks", "thread_due", "notes_at_most"})
 
 
 class Step(BaseModel):
@@ -97,8 +113,8 @@ class Step(BaseModel):
             raise ValueError("a step sets at or after, not both")
         if self.after is not None:
             parse_duration(self.after)
-        if self.expect and not self.say:
-            raise ValueError("checks need at least one message to check")
+        if not self.say and any(c.needs_reply for c in self.expect):
+            raise ValueError("only memory checks can run without a message")
         return self
 
 

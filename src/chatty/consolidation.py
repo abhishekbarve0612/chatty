@@ -1,0 +1,439 @@
+"""Consolidation: when a conversation ends, decide what the character will remember.
+
+One structured model call per conversation (never mid-chat). Its input is the transcript
+plus the little that's already remembered and relevant; its output is a handful of
+notes, thread changes, canon and relationship updates, applied in one transaction.
+Invalid output changes nothing. Very short chats skip the model call entirely.
+
+Revision checks make the apply safe against edits that land while the call is running:
+an update to a note or thread that changed since it was read is dropped, not merged.
+"""
+
+import json
+import logging
+import re
+import sqlite3
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, timedelta
+from typing import Annotated, Literal
+from zoneinfo import ZoneInfo
+
+from pydantic import AfterValidator, BaseModel, Field
+
+from chatty.memory import Memory, Note, Thread, read_relationship, reindex_note
+from chatty.personas import PERSONAS, Persona
+from chatty.providers.base import Provider
+from chatty.recall import fts_query, terms
+from chatty.retention import SessionStats
+from chatty.spending import Spending
+from chatty.store import JobRow, MessageRow, SessionRow, Store
+from chatty.structured import call_structured
+
+log = logging.getLogger(__name__)
+
+# Fewer content words than this (after dropping stopwords) is small talk ("hi", "ok gn"):
+# count it, don't call a model.
+SKIP_BELOW_TERMS = 2
+TRANSCRIPT_CHARS = 24_000
+MAX_NOTES, MAX_THREADS, MAX_CANON = 5, 3, 3
+
+
+def _first(n: int):
+    return AfterValidator(lambda items: items[:n])
+
+
+def _clip(n: int):
+    return AfterValidator(lambda text: text.strip()[:n] if isinstance(text, str) else text)
+
+
+class EntityOut(BaseModel):
+    name: Annotated[str, _clip(60)]
+    kind: Literal["person", "pet", "place", "project", "other"] = "person"
+    relation: Annotated[str | None, _clip(40)] = None
+
+
+class NoteOp(BaseModel):
+    op: Literal["add", "update"] = "add"
+    id: int | None = Field(default=None, description="Existing note id, for update only")
+    kind: Literal["event", "preference", "fact", "feeling", "shared_ref"] = "fact"
+    origin: Literal["user_said", "character_said", "inferred"] = "user_said"
+    gist: Annotated[str, _clip(160)] = Field(description="At most 15 words, as a friend recalls it")
+    detail: Annotated[str, _clip(600)] = Field(default="", description="At most 60 words")
+    salience: float = Field(default=0.3, description="0 to 1: how much it mattered to them")
+    entities: Annotated[list[EntityOut], _first(5)] = []
+
+
+class ThreadOp(BaseModel):
+    op: Literal["add", "update", "resolve", "dismiss"] = "add"
+    id: int | None = Field(default=None, description="Existing thread id, except for add")
+    summary: Annotated[str, _clip(200)] = ""
+    due_on: str | None = Field(default=None, description="YYYY-MM-DD, only when clearly stated")
+    outcome: Annotated[str | None, _clip(200)] = None
+
+
+class CanonOut(BaseModel):
+    kind: Literal["self_fact", "opinion", "promise", "running_joke"]
+    content: Annotated[str, _clip(200)]
+
+
+class RelationshipOut(BaseModel):
+    support_style: Literal["vent", "advice", "mixed", "unknown"] | None = None
+    nicknames_add: Annotated[list[Annotated[str, _clip(40)]], _first(3)] = []
+    boundaries_add: Annotated[list[Annotated[str, _clip(120)]], _first(3)] = []
+
+
+class Consolidated(BaseModel):
+    notes: Annotated[list[NoteOp], _first(MAX_NOTES)] = []
+    threads: Annotated[list[ThreadOp], _first(MAX_THREADS)] = []
+    canon: Annotated[list[CanonOut], _first(MAX_CANON)] = []
+    relationship: RelationshipOut = RelationshipOut()
+    summary: Annotated[str, _clip(400)] = Field(
+        default="", description="Two sentences: how it went and how it ended"
+    )
+
+
+def system_prompt(persona: Persona) -> str:
+    name = persona.name
+    return f"""You are the memory of {name}, a fictional character who texts with one \
+person ("them"). A conversation just ended. Decide what {name} would genuinely remember, \
+the way a friend does: the meaning and the feeling, not quotes.
+
+Remember little. Most chats leave zero to three notes. Skip greetings, small talk, and \
+anything already remembered unless it changed. Never invent anything the conversation \
+doesn't support. An empty result is fine.
+
+notes: things about them, or moments you shared.
+- kind: event (happened or will happen), preference, fact, feeling, shared_ref (an inside \
+joke or a shared moment).
+- origin: user_said when they said it; inferred when you're reading between the lines \
+(rarely); character_said only for a shared moment {name} created.
+- gist: at most 15 words, the way a friend would recall it. detail: at most 60 words of \
+specifics worth keeping (names, dates, why it mattered).
+- salience: 0 to 1, how much it mattered to them emotionally.
+- To change something already remembered (new information, a correction), use op \
+"update" with its id instead of adding a duplicate.
+- entities: people, pets, places or projects named in the note, with their relation to \
+them ("sister", "manager").
+
+threads: unfinished things a friend would follow up on (an interview, a trip, a hard talk \
+coming up). Give due_on only when the date is clear, as YYYY-MM-DD worked out from the \
+conversation's date. When the conversation says how an open thread turned out, resolve \
+it with the outcome; dismiss it if it no longer matters.
+
+canon: what {name} said about themself in this chat that must stay consistent later \
+(self_fact, opinion, promise, running_joke). Not facts from the original story unless \
+{name} newly stated them here.
+
+relationship: support_style only if it's clear (vent: they want to be heard; advice: \
+they want solutions; mixed). nicknames_add: names you used for each other. \
+boundaries_add: anything they asked you not to bring up, in their words.
+
+summary: two sentences, from {name}'s point of view, on how the conversation went and \
+how it ended."""
+
+
+@dataclass(frozen=True)
+class Context:
+    """What was shown to the model, with the revisions it saw."""
+
+    prompt: str
+    note_revisions: dict[int, int]
+    thread_revisions: dict[int, int]
+
+
+class Consolidator:
+    def __init__(
+        self,
+        store: Store,
+        memory: Memory,
+        provider: Provider,
+        spending: Spending,
+        *,
+        tz: ZoneInfo,
+        effort: str = "low",
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> None:
+        self._clock = clock
+        self._store = store
+        self._memory = memory
+        self._provider = provider
+        self._spending = spending
+        self._tz = tz
+        self._effort = effort
+
+    async def run(self, job: JobRow) -> None:
+        """Job handler for kind 'consolidation'."""
+        session = await self._store.get_session(job.session_id or "")
+        if session is None:
+            log.info("consolidation skipped: the conversation is already gone")
+            return
+        if session.consolidation in ("done", "skipped"):
+            return
+        persona = PERSONAS.get(session.persona_id)
+        rows = [r for r in await self._store.messages(session.id) if r.content]
+        stats = await self._store.session_stats(session.id)
+        now = self._clock()
+
+        if persona is None or _small_talk(stats, rows):
+            await self._store.run(lambda c: _bump_relationship(c, session, stats, now))
+            await self._store.set_consolidation(session.id, "skipped", now)
+            return
+
+        context = await self._context(session, persona, rows)
+        result = await call_structured(
+            self._provider,
+            self._spending,
+            Consolidated,
+            kind="consolidation",
+            system=system_prompt(persona),
+            prompt=context.prompt,
+            max_tokens=4096,
+            effort=self._effort,
+            session_id=session.id,
+            persona_id=persona.id,
+        )
+        local_day = (session.ended_at or session.last_active_at).astimezone(self._tz).date()
+        applied = await self._store.run(
+            lambda c: apply(c, session, stats, result, context, local_day, now)
+        )
+        await self._store.set_consolidation(session.id, "done", now)
+        log.info("consolidated a conversation: %s", applied)
+
+    async def _context(
+        self, session: SessionRow, persona: Persona, rows: list[MessageRow]
+    ) -> Context:
+        user_text = " ".join(r.content for r in rows if r.role == "user")
+        related = await self._memory.search(persona.id, fts_query(terms(user_text)), limit=8)
+        notes: list[Note] = [n for n, _ in related]
+        threads: list[Thread] = await self._memory.threads(persona.id)
+        canon = await self._memory.canon(persona.id, limit=8)
+        rel = await self._memory.relationship(persona.id)
+
+        started = session.started_at.astimezone(self._tz)
+        ended = (session.ended_at or session.last_active_at).astimezone(self._tz)
+        lines = [
+            f"Conversation date: {started:%A %-d %B %Y} ({self._tz.key}). "
+            f"It ran from {started:%-I:%M %p} to {ended:%-I:%M %p}.",
+        ]
+        lines.append("\nWhat you already remember (use the id to update):")
+        lines += [f"- note {n.id} [{n.kind}] {n.gist} — {n.detail}".rstrip(" —") for n in notes]
+        if not notes:
+            lines.append("- (nothing related)")
+        lines.append("\nOpen threads:")
+        lines += [
+            f"- thread {t.id}{f' (due {t.due_on.isoformat()})' if t.due_on else ''}: {t.summary}"
+            for t in threads[:10]
+        ]
+        if not threads:
+            lines.append("- (none)")
+        if canon:
+            lines.append(f"\nThings {persona.name} has said about themself:")
+            lines += [f"- [{c.kind}] {c.content}" for c in canon]
+        if rel.support_style != "unknown" or rel.boundaries or rel.nicknames:
+            lines.append(
+                f"\nRelationship: support style {rel.support_style}; "
+                f"nicknames {', '.join(rel.nicknames) or 'none'}; "
+                f"boundaries {'; '.join(rel.boundaries) or 'none'}."
+            )
+        lines.append("\nThe conversation:")
+        lines.append(_transcript(rows))
+        return Context(
+            prompt="\n".join(lines),
+            note_revisions={n.id: n.revision for n in notes},
+            thread_revisions={t.id: t.revision for t in threads},
+        )
+
+
+def _small_talk(stats: SessionStats, rows: list[MessageRow]) -> bool:
+    said = " ".join(r.content for r in rows if r.role == "user")
+    return len(terms(said)) < SKIP_BELOW_TERMS and stats.delicate_messages == 0
+
+
+def _transcript(rows: list[MessageRow]) -> str:
+    lines = [
+        f"{'them' if r.role == 'user' else 'you'}: {r.content.replace('<split>', ' / ')}"
+        for r in rows
+    ]
+    text = "\n".join(lines)
+    if len(text) <= TRANSCRIPT_CHARS:
+        return text
+    # Keep how it started and how it ended; the middle is what a person blurs first.
+    head, tail = text[: TRANSCRIPT_CHARS // 3], text[-(TRANSCRIPT_CHARS * 2 // 3) :]
+    return f"{head}\n[… the middle of the conversation is left out …]\n{tail}"
+
+
+def _iso(value: datetime) -> str:
+    return value.astimezone(UTC).isoformat()
+
+
+def _bump_relationship(
+    conn: sqlite3.Connection, session: SessionRow, stats: SessionStats, now: datetime
+) -> None:
+    conn.execute(
+        "INSERT INTO relationship(persona_id, sessions, exchanges, first_met_at, updated_at) "
+        "VALUES (?, 1, ?, ?, ?) ON CONFLICT(persona_id) DO UPDATE SET "
+        "sessions = sessions + 1, exchanges = exchanges + excluded.exchanges, "
+        "first_met_at = COALESCE(first_met_at, excluded.first_met_at), "
+        "updated_at = excluded.updated_at, revision = revision + 1",
+        (session.persona_id, stats.exchanges, _iso(session.started_at), _iso(now)),
+    )
+
+
+def _due(text: str | None, local_day: date) -> str | None:
+    """A plausible YYYY-MM-DD date, or nothing. A bad date never blocks the rest."""
+    if not text or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", text.strip()):
+        return None
+    try:
+        due = date.fromisoformat(text.strip())
+    except ValueError:
+        return None
+    if not (local_day - timedelta(days=60) <= due <= local_day + timedelta(days=400)):
+        return None
+    return due.isoformat()
+
+
+def apply(
+    conn: sqlite3.Connection,
+    session: SessionRow,
+    stats: SessionStats,
+    result: Consolidated,
+    context: Context,
+    local_day: date,
+    now: datetime,
+) -> dict:
+    """Write a validated result in one transaction. Returns counts of what changed.
+
+    New memories are dated by the conversation, not by when it was consolidated, so a
+    backlog worked through after days offline doesn't make old news look fresh."""
+    persona_id, ts = session.persona_id, _iso(now)
+    happened = _iso(session.ended_at or session.last_active_at)
+    changed = {"notes_added": 0, "notes_updated": 0, "threads": 0, "canon": 0}
+
+    for op in result.notes:
+        if not op.gist:
+            continue
+        salience = min(max(op.salience, 0.0), 1.0)
+        if op.op == "update":
+            seen = context.note_revisions.get(op.id or -1)
+            if seen is None:
+                continue  # not a note we showed: an invented or stale id
+            cur = conn.execute(
+                "UPDATE notes SET kind = ?, gist = ?, detail = ?, salience = MAX(salience, ?), "
+                "updated_at = ?, revision = revision + 1 "
+                "WHERE id = ? AND persona_id = ? AND revision = ?",
+                (op.kind, op.gist, op.detail, salience, ts, op.id, persona_id, seen),
+            )
+            if cur.rowcount != 1:
+                continue
+            note_id = op.id
+            changed["notes_updated"] += 1
+        else:
+            note_id = conn.execute(
+                "INSERT INTO notes(persona_id, kind, origin, gist, detail, salience, "
+                "source_session_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    persona_id,
+                    op.kind,
+                    op.origin,
+                    op.gist,
+                    op.detail,
+                    salience,
+                    session.id,
+                    happened,
+                    ts,
+                ),
+            ).lastrowid
+            changed["notes_added"] += 1
+        for entity in op.entities:
+            if not entity.name:
+                continue
+            conn.execute(
+                "INSERT INTO entities(persona_id, kind, name, relation, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(persona_id, name) DO UPDATE SET "
+                "relation = COALESCE(entities.relation, excluded.relation), "
+                "updated_at = excluded.updated_at",
+                (persona_id, entity.kind, entity.name, entity.relation, ts, ts),
+            )
+            entity_id = conn.execute(
+                "SELECT id FROM entities WHERE persona_id = ? AND name = ?",
+                (persona_id, entity.name),
+            ).fetchone()[0]
+            conn.execute(
+                "INSERT OR IGNORE INTO note_entities(note_id, entity_id) VALUES (?, ?)",
+                (note_id, entity_id),
+            )
+        reindex_note(conn, note_id)
+
+    for op in result.threads:
+        due = _due(op.due_on, local_day)
+        if op.op == "add":
+            if not op.summary:
+                continue
+            conn.execute(
+                "INSERT INTO threads(persona_id, summary, due_on, source_session_id, "
+                "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (persona_id, op.summary, due, session.id, happened, ts),
+            )
+        else:
+            seen = context.thread_revisions.get(op.id or -1)
+            if seen is None:
+                continue
+            status = {"resolve": "resolved", "dismiss": "dismissed"}.get(op.op)
+            cur = conn.execute(
+                "UPDATE threads SET summary = COALESCE(NULLIF(?, ''), summary), "
+                "due_on = COALESCE(?, due_on), outcome = COALESCE(?, outcome), "
+                "status = COALESCE(?, CASE WHEN ? IS NOT NULL THEN 'open' ELSE status END), "
+                "updated_at = ?, revision = revision + 1 "
+                "WHERE id = ? AND persona_id = ? AND revision = ?",
+                (op.summary, due, op.outcome, status, due, ts, op.id, persona_id, seen),
+            )
+            if cur.rowcount != 1:
+                continue
+        changed["threads"] += 1
+
+    known = {
+        r[0].casefold()
+        for r in conn.execute("SELECT content FROM canon WHERE persona_id = ?", (persona_id,))
+    }
+    for item in result.canon:
+        if item.content and item.content.casefold() not in known:
+            conn.execute(
+                "INSERT INTO canon(persona_id, kind, content, source_session_id, created_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (persona_id, item.kind, item.content, session.id, happened),
+            )
+            known.add(item.content.casefold())
+            changed["canon"] += 1
+
+    _bump_relationship(conn, session, stats, now)
+    rel = read_relationship(conn, persona_id)
+    nicknames = _merge(rel.nicknames, result.relationship.nicknames_add, limit=5)
+    boundaries = _merge(rel.boundaries, result.relationship.boundaries_add, limit=20)
+    style = result.relationship.support_style
+    conn.execute(
+        "UPDATE relationship SET support_style = ?, nicknames = ?, boundaries = ?, "
+        "last_summary = COALESCE(NULLIF(?, ''), last_summary), "
+        "last_summary_at = CASE WHEN ? != '' THEN ? ELSE last_summary_at END "
+        "WHERE persona_id = ?",
+        (
+            style if style and style != "unknown" else rel.support_style,
+            json.dumps(nicknames),
+            json.dumps(boundaries),
+            result.summary,
+            result.summary,
+            _iso(session.ended_at or session.last_active_at),
+            persona_id,
+        ),
+    )
+    return changed
+
+
+def _merge(existing: tuple[str, ...], new: list[str], *, limit: int) -> list[str]:
+    seen = {e.casefold() for e in existing}
+    merged = list(existing)
+    for item in new:
+        if item and item.casefold() not in seen:
+            merged.append(item)
+            seen.add(item.casefold())
+    return merged[-limit:]

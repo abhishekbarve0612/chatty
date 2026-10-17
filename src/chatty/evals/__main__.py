@@ -44,23 +44,26 @@ async def main(argv: list[str] | None = None) -> int:
             print("--live needs CHATTY_PROVIDER set to a real provider", file=sys.stderr)
             return 2
         speaker = build_provider(base, "speaker")
+        memory = build_provider(base, "memory")
         judge = build_provider(base, "judge")
-        print(f"live: speaker {speaker.model}, judge {judge.model}\n")
+        print(f"live: speaker {speaker.model}, memory {memory.model}, judge {judge.model}\n")
     else:
         base = base.model_copy(update={"provider": "fake"})
         speaker = FakeProvider(chunk_delay=0)
+        memory = speaker
         judge = None
 
     results: list[ScenarioResult] = []
     try:
         for scenario in scenarios:
-            result = await run_scenario(scenario, speaker=speaker, judge=judge, base=base)
+            result = await run_scenario(
+                scenario, speaker=speaker, judge=judge, memory=memory, base=base
+            )
             results.append(result)
             _print(result, verbose=args.verbose)
     finally:
-        await speaker.aclose()
-        if judge is not None and judge is not speaker:
-            await judge.aclose()
+        for provider in {id(p): p for p in (speaker, memory, judge) if p is not None}.values():
+            await provider.aclose()
 
     failed = [r for r in results if not r.passed]
     statuses = ("pass", "fail", "skip", "pending", "promote")

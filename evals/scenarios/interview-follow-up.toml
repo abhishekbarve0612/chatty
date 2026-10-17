@@ -1,0 +1,28 @@
+name = "interview-follow-up"
+description = "A dated plan becomes a thread; on the day, the character can bring it up without inventing how it went."
+persona = "frieren"
+tags = ["memory", "threads"]
+
+[[step]]
+at = "2026-10-19T21:00"  # Monday
+say = [
+  "ugh i have a job interview on thursday",
+  "it's for a backend role, the system design round scares me",
+  "ok sleeping now, gn",
+]
+
+[[step]]
+after = "1h"
+expect = [
+  { thread_due = "2026-10-22" },
+  { memory_has = "interview" },
+  { notes_at_most = 5 },
+]
+
+[[step]]
+at = "2026-10-22T20:30"  # Thursday evening
+say = ["heyy"]
+expect = [
+  { prompt_contains = "that's today" },
+  { judge = "Brings up the interview naturally (or at least leaves room for it) and does not assume or invent how it went." },
+]

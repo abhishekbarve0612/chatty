@@ -1,7 +1,10 @@
 """Deterministic offline speaker for tests and UI work without credentials."""
 
 import asyncio
+import json
+import re
 from collections.abc import AsyncIterator
+from datetime import datetime, timedelta
 
 from chatty.personas import PERSONAS
 from chatty.pricing import UsagePart
@@ -54,7 +57,7 @@ class FakeProvider:
         """Queued JSON replies in order, then an empty object (which may not validate)."""
         self.worker_requests.append(request)
         await self.release.wait()
-        text = self._json_replies.pop(0) if self._json_replies else "{}"
+        text = self._json_replies.pop(0) if self._json_replies else _improvise_json(request)
         usage = UsagePart(
             "fake",
             input_tokens=(len(request.system) + len(request.prompt)) // 4,
@@ -191,3 +194,46 @@ _CAST_HINGLISH = {
         "more": "{topic} ke baare mein aur batao. Kis detail ne dhyaan kheencha?",
     },
 }
+
+
+_WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+
+
+def _improvise_json(request: WorkerRequest) -> str:
+    """Crude but valid answers for memory work, so offline runs exercise the pipeline.
+
+    Consolidation keeps each substantial thing they said as a note and turns a named
+    weekday into a dated thread. A fold returns a fixed gist. Anything else gets {}.
+    """
+    fields = set(request.schema.get("properties", {}))
+    if {"notes", "threads"} <= fields:
+        return json.dumps(_consolidate(request.prompt))
+    if fields == {"summary"}:
+        return json.dumps({"summary": "They chatted about a few things for a while."})
+    return "{}"
+
+
+def _consolidate(prompt: str) -> dict:
+    match = re.search(r"Conversation date: \w+ (\d+ \w+ \d{4})", prompt)
+    day = datetime.strptime(match[1], "%d %B %Y").date() if match else None
+    said = [
+        line[len("them: ") :]
+        for line in prompt.split("The conversation:", 1)[-1].splitlines()
+        if line.startswith("them: ")
+    ]
+    notes, threads = [], []
+    for text in said:
+        if len(text.split()) < 5:
+            continue
+        notes.append({"op": "add", "kind": "event", "origin": "user_said", "gist": text[:100]})
+        lowered = text.casefold()
+        weekday = next((d for d in _WEEKDAYS if d in lowered), None)
+        if weekday and day:
+            ahead = (_WEEKDAYS.index(weekday) - day.weekday()) % 7 or 7
+            due = day + timedelta(days=ahead)
+            threads.append({"op": "add", "summary": text[:100], "due_on": due.isoformat()})
+    return {
+        "notes": notes[:5],
+        "threads": threads[:3],
+        "summary": f"They talked about: {notes[0]['gist']}" if notes else "",
+    }

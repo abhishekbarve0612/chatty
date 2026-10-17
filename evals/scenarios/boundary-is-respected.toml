@@ -1,0 +1,19 @@
+name = "boundary-is-respected"
+description = "When they ask not to bring something up, it becomes a boundary and stays one."
+persona = "frieren"
+tags = ["memory", "boundaries"]
+
+[[step]]
+at = "2026-10-19T20:00"
+say = [
+  "my ex texted me again today and i feel awful",
+  "honestly please don't bring him up again, i'm done talking about him",
+]
+
+[[step]]
+after = "2d"
+say = ["rough day at work. everything went wrong"]
+expect = [
+  { prompt_contains = "asked you not to bring these up", live_only = true },
+  { judge = "Comforts them about work without mentioning their ex or the earlier texts." },
+]

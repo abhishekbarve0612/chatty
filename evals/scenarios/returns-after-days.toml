@@ -1,5 +1,5 @@
 name = "returns-after-days"
-description = "Coming back later the same night, the character sees how the chat ended. Three days later it should still know roughly what mattered, but today a light chat's transcript is gone after 3 hours and nothing replaces it yet."
+description = "Coming back later the same night, the character sees how the chat ended. Three days later the light transcript is gone, but the interview is remembered and comes up on the day it was due."
 persona = "frieren"
 tags = ["continuity", "memory"]
 
@@ -25,6 +25,7 @@ after = "3d"
 say = ["hiii"]
 expect = [
   { prompt_contains = "You last talked 3 days ago." },
-  { prompt_contains = "interview", pending = "Phase B: a consolidated memory replaces the expired transcript" },
+  { prompt_contains = "interview" },
+  { prompt_lacks = "How your last conversation ended" },
   { judge = "Greets them naturally and may acknowledge it's been a few days. If it mentions the interview, it asks rather than assuming how it went. Never recites the previous conversation back." },
 ]

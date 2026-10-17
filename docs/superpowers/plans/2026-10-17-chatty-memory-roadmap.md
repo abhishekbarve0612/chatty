@@ -1,7 +1,7 @@
 # Chatty roadmap: memory first
 
 Date: 2026-10-17
-Status: accepted 2026-10-17. Phase A built 2026-10-17 (see its "As built" note). This replaces the build order in [review §10](../specs/2026-10-16-chatty-review-and-proposals.md) and the "Next" section of the [Phase 0 plan](2026-10-16-chatty-phase0.md). The design spec and the review stay as reference material: borrow from them where they help, but don't treat them as requirements.
+Status: accepted 2026-10-17. Phases A and B built 2026-10-17 (see their "As built" notes). This replaces the build order in [review §10](../specs/2026-10-16-chatty-review-and-proposals.md) and the "Next" section of the [Phase 0 plan](2026-10-16-chatty-phase0.md). The design spec and the review stay as reference material: borrow from them where they help, but don't treat them as requirements.
 
 ## Where we are
 
@@ -230,6 +230,16 @@ When a session's history is about to exceed `recent_context_chars`, one `fold` c
 - a skipped consolidation for "hi / ok gn"
 
 **Exit:** a conversation on day 1 leads, on day 4, to a natural follow-up with no invented outcome. A restart loses no memory. Invalid model output leaves memory untouched. Recall p95 is under 50 ms with 2,000 notes.
+
+**As built (2026-10-17):**
+- `memory.py`, `consolidation.py`, `recall.py`, `fold.py`; migration 3; `GET /api/memory` (documented in [docs/api/memory.md](../../api/memory.md)); `memory` in `/api/state`; `memory_refs` on messages and `completed` events; recall timings in `/api/diagnostics`.
+- **Skip gate:** fewer than two content words (stopwords removed) instead of a word count. "My interview is on Thursday" is short but must be remembered.
+- **Dates:** notes, threads and canon are dated by the conversation, not by when consolidation ran. After a week offline, last week's news isn't "fresh".
+- **Holding transcripts:** a transcript waiting for consolidation is held from the moment consolidation was *requested*, until the job is done, fails for good, or 3 days pass. Measuring from the retention window lost memories after long gaps (laptop closed): the first sweep ended and purged the conversation in one go.
+- **Last-time summary:** the summary of the previous conversation stands in for its expired transcript, and fades after 14 days.
+- **Due today:** a thread due today reads "that's today; you don't know yet how it's going". A past one reads "that was …; you don't know how it went".
+- **Offline evals:** the fake provider now does a crude consolidation (each substantial line becomes a note; a named weekday becomes a dated thread), so offline evals exercise the whole pipeline. Memory checks: `memory_has`, `memory_lacks`, `thread_due`, `notes_at_most`. Checks that need real extraction are marked `live_only`. There are 13 scenarios.
+- Not verified live yet: extraction quality on Haiku 5.5 (`python -m chatty.evals --live`).
 
 ---
 

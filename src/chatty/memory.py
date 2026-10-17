@@ -1,0 +1,443 @@
+"""Durable memory for one character's friendship: notes, people, threads, canon.
+
+Memory holds condensed meaning written by consolidation (consolidation.py), never
+transcripts. Everything is scoped to a persona: a character only knows what was said to
+it. Reads are cheap SQLite queries, so recall can run before every reply.
+
+Vividness here is the Phase B version, from age and recent use. Phase D replaces it
+with an activation model; callers only ever see the label.
+"""
+
+import json
+import sqlite3
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, timedelta
+from typing import Literal
+
+from chatty.store import Store
+
+Vividness = Literal["vivid", "hazy", "faint"]
+
+VIVIDNESS_LABELS: dict[str, str] = {
+    "vivid": "Remembers clearly",
+    "hazy": "Remembers roughly",
+    "faint": "Has mostly forgotten",
+}
+
+# How long an open thread lingers without news before it's archived (never resolved).
+THREAD_ARCHIVE_AFTER = timedelta(days=30)
+
+
+def _iso(value: datetime) -> str:
+    return value.astimezone(UTC).isoformat()
+
+
+def _dt(value: str | None) -> datetime | None:
+    return datetime.fromisoformat(value) if value else None
+
+
+def vividness(created_at: datetime, last_recalled_at: datetime | None, now: datetime) -> Vividness:
+    """Fresh or recently used memories are vivid; older ones blur, then fade."""
+    age = now - created_at
+    if age < timedelta(days=3) or (
+        last_recalled_at is not None and now - last_recalled_at < timedelta(days=7)
+    ):
+        return "vivid"
+    if age < timedelta(days=30):
+        return "hazy"
+    return "faint"
+
+
+@dataclass(frozen=True)
+class Note:
+    id: int
+    persona_id: str
+    kind: str
+    origin: str
+    gist: str
+    detail: str
+    salience: float
+    pinned: bool
+    recall_count: int
+    last_recalled_at: datetime | None
+    created_at: datetime
+    revision: int
+    names: tuple[str, ...] = ()
+
+    def vividness(self, now: datetime) -> Vividness:
+        return vividness(self.created_at, self.last_recalled_at, now)
+
+
+@dataclass(frozen=True)
+class Thread:
+    id: int
+    persona_id: str
+    summary: str
+    due_on: date | None
+    status: str
+    outcome: str | None
+    last_asked_at: datetime | None
+    created_at: datetime
+    revision: int
+
+    def ready(self, today: date, now: datetime) -> bool:
+        """Due, still open, and not asked about in the last day."""
+        if self.status != "open" or self.due_on is None or self.due_on > today:
+            return False
+        return self.last_asked_at is None or now - self.last_asked_at >= timedelta(hours=24)
+
+
+@dataclass(frozen=True)
+class Entity:
+    id: int
+    kind: str
+    name: str
+    aliases: tuple[str, ...]
+    relation: str | None
+
+
+@dataclass(frozen=True)
+class CanonItem:
+    id: int
+    kind: str
+    content: str
+    created_at: datetime
+
+
+@dataclass(frozen=True)
+class Relationship:
+    persona_id: str
+    sessions: int = 0
+    exchanges: int = 0
+    first_met_at: datetime | None = None
+    support_style: str = "unknown"
+    nicknames: tuple[str, ...] = ()
+    boundaries: tuple[str, ...] = ()
+    last_summary: str | None = None
+    last_summary_at: datetime | None = None
+    revision: int = 0
+
+
+class Memory:
+    def __init__(self, store: Store) -> None:
+        self._store = store
+
+    # reading
+
+    async def relationship(self, persona_id: str) -> Relationship:
+        return await self._store.run(lambda c: read_relationship(c, persona_id))
+
+    async def canon(self, persona_id: str, limit: int = 6) -> list[CanonItem]:
+        def q(conn: sqlite3.Connection):
+            return conn.execute(
+                "SELECT * FROM canon WHERE persona_id = ? ORDER BY created_at DESC, id DESC "
+                "LIMIT ?",
+                (persona_id, limit),
+            ).fetchall()
+
+        return [_canon(r) for r in await self._store.run(q)]
+
+    async def entities(self, persona_id: str) -> list[Entity]:
+        def q(conn: sqlite3.Connection):
+            return conn.execute(
+                "SELECT * FROM entities WHERE persona_id = ? ORDER BY name", (persona_id,)
+            ).fetchall()
+
+        return [_entity(r) for r in await self._store.run(q)]
+
+    async def search(
+        self, persona_id: str, fts_query: str, limit: int = 20
+    ) -> list[tuple[Note, float]]:
+        """Notes matching a full-text query, best first, with relevance > 0."""
+        if not fts_query:
+            return []
+
+        def q(conn: sqlite3.Connection):
+            return conn.execute(
+                f"SELECT n.*, -bm25(notes_fts, 2.0, 1.0, 3.0) AS relevance, {_NAMES} "
+                "FROM notes_fts JOIN notes n ON n.id = notes_fts.rowid "
+                "WHERE notes_fts MATCH ? AND n.persona_id = ? ORDER BY relevance DESC LIMIT ?",
+                (fts_query, persona_id, limit),
+            ).fetchall()
+
+        return [(_note(r), max(r["relevance"], 0.0)) for r in await self._store.run(q)]
+
+    async def notes_about(
+        self, persona_id: str, entity_ids: list[int], limit: int = 10
+    ) -> list[Note]:
+        if not entity_ids:
+            return []
+        marks = ", ".join("?" for _ in entity_ids)
+
+        def q(conn: sqlite3.Connection):
+            return conn.execute(
+                f"SELECT DISTINCT n.*, {_NAMES} FROM notes n "
+                f"JOIN note_entities ne ON ne.note_id = n.id WHERE ne.entity_id IN ({marks}) "
+                "AND n.persona_id = ? ORDER BY n.salience DESC, n.created_at DESC LIMIT ?",
+                (*entity_ids, persona_id, limit),
+            ).fetchall()
+
+        return [_note(r) for r in await self._store.run(q)]
+
+    async def pinned(self, persona_id: str) -> list[Note]:
+        def q(conn: sqlite3.Connection):
+            return conn.execute(
+                f"SELECT n.*, {_NAMES} FROM notes n WHERE persona_id = ? AND pinned = 1 "
+                "ORDER BY created_at DESC LIMIT 5",
+                (persona_id,),
+            ).fetchall()
+
+        return [_note(r) for r in await self._store.run(q)]
+
+    async def notes(
+        self, persona_id: str, *, limit: int = 50, before_id: int | None = None
+    ) -> list[Note]:
+        def q(conn: sqlite3.Connection):
+            return conn.execute(
+                f"SELECT n.*, {_NAMES} FROM notes n WHERE persona_id = ? AND id < ? "
+                "ORDER BY id DESC LIMIT ?",
+                (persona_id, before_id if before_id is not None else 2**62, limit),
+            ).fetchall()
+
+        return [_note(r) for r in await self._store.run(q)]
+
+    async def threads(
+        self, persona_id: str, statuses: tuple[str, ...] = ("open", "asked")
+    ) -> list[Thread]:
+        marks = ", ".join("?" for _ in statuses)
+
+        def q(conn: sqlite3.Connection):
+            return conn.execute(
+                f"SELECT * FROM threads WHERE persona_id = ? AND status IN ({marks}) "
+                "ORDER BY due_on IS NULL, due_on, created_at",
+                (persona_id, *statuses),
+            ).fetchall()
+
+        return [_thread(r) for r in await self._store.run(q)]
+
+    async def counts(self, persona_id: str) -> dict:
+        def q(conn: sqlite3.Connection):
+            notes = conn.execute(
+                "SELECT COUNT(*) FROM notes WHERE persona_id = ?", (persona_id,)
+            ).fetchone()[0]
+            threads = conn.execute(
+                "SELECT COUNT(*) FROM threads WHERE persona_id = ? AND status IN ('open', 'asked')",
+                (persona_id,),
+            ).fetchone()[0]
+            last = conn.execute(
+                "SELECT MAX(consolidated_at) FROM sessions WHERE persona_id = ?", (persona_id,)
+            ).fetchone()[0]
+            pending = conn.execute(
+                "SELECT COUNT(*) FROM sessions WHERE persona_id = ? AND consolidation = 'pending'",
+                (persona_id,),
+            ).fetchone()[0]
+            return {
+                "notes": notes,
+                "threads_open": threads,
+                "last_consolidated_at": last,
+                "pending": bool(pending),
+            }
+
+        return await self._store.run(q)
+
+    # writing
+
+    async def mark_recalled(self, refs: list[str], now: datetime) -> None:
+        """A reply used these memories: refresh notes, and note that a thread was asked."""
+        note_ids = [int(r.split(":")[1]) for r in refs if r.startswith("note:")]
+        thread_ids = [int(r.split(":")[1]) for r in refs if r.startswith("thread:")]
+
+        def q(conn: sqlite3.Connection):
+            for nid in note_ids:
+                conn.execute(
+                    "UPDATE notes SET recall_count = recall_count + 1, last_recalled_at = ? "
+                    "WHERE id = ?",
+                    (_iso(now), nid),
+                )
+            for tid in thread_ids:
+                conn.execute(
+                    "UPDATE threads SET last_asked_at = ?, updated_at = ?, "
+                    "status = CASE WHEN status = 'open' THEN 'asked' ELSE status END, "
+                    "revision = revision + 1 WHERE id = ?",
+                    (_iso(now), _iso(now), tid),
+                )
+
+        await self._store.run(q)
+
+    async def archive_stale_threads(self, now: datetime, today: date) -> int:
+        """Open threads with no news for a month are archived. Never marked resolved."""
+        cutoff = now - THREAD_ARCHIVE_AFTER
+        due_cutoff = (today - THREAD_ARCHIVE_AFTER).isoformat()
+
+        def q(conn: sqlite3.Connection):
+            cur = conn.execute(
+                "UPDATE threads SET status = 'archived', updated_at = ?, revision = revision + 1 "
+                "WHERE status IN ('open', 'asked') AND ("
+                "(due_on IS NOT NULL AND due_on < ?) OR (due_on IS NULL AND updated_at < ?))",
+                (_iso(now), due_cutoff, _iso(cutoff)),
+            )
+            return cur.rowcount
+
+        return await self._store.run(q)
+
+
+# Linked entity names, as one tab-separated column.
+_NAMES = (
+    "(SELECT group_concat(e.name, char(9)) FROM note_entities ne JOIN entities e "
+    "ON e.id = ne.entity_id WHERE ne.note_id = n.id) AS names"
+)
+
+
+def read_relationship(conn: sqlite3.Connection, persona_id: str) -> Relationship:
+    row = conn.execute("SELECT * FROM relationship WHERE persona_id = ?", (persona_id,)).fetchone()
+    if row is None:
+        return Relationship(persona_id)
+    return Relationship(
+        persona_id=persona_id,
+        sessions=row["sessions"],
+        exchanges=row["exchanges"],
+        first_met_at=_dt(row["first_met_at"]),
+        support_style=row["support_style"],
+        nicknames=tuple(json.loads(row["nicknames"])),
+        boundaries=tuple(json.loads(row["boundaries"])),
+        last_summary=row["last_summary"],
+        last_summary_at=_dt(row["last_summary_at"]),
+        revision=row["revision"],
+    )
+
+
+def reindex_note(conn: sqlite3.Connection, note_id: int) -> None:
+    """Refresh one note's search entry, including the names linked to it."""
+    conn.execute("DELETE FROM notes_fts WHERE rowid = ?", (note_id,))
+    row = conn.execute(
+        f"SELECT n.gist, n.detail, {_NAMES} FROM notes n WHERE n.id = ?", (note_id,)
+    ).fetchone()
+    if row is not None:
+        conn.execute(
+            "INSERT INTO notes_fts(rowid, gist, detail, names) VALUES (?, ?, ?, ?)",
+            (note_id, row["gist"], row["detail"], (row["names"] or "").replace("\t", " ")),
+        )
+
+
+def _note(row: sqlite3.Row) -> Note:
+    names = row["names"] if "names" in row.keys() else None
+    return Note(
+        id=row["id"],
+        persona_id=row["persona_id"],
+        kind=row["kind"],
+        origin=row["origin"],
+        gist=row["gist"],
+        detail=row["detail"],
+        salience=row["salience"],
+        pinned=bool(row["pinned"]),
+        recall_count=row["recall_count"],
+        last_recalled_at=_dt(row["last_recalled_at"]),
+        created_at=datetime.fromisoformat(row["created_at"]),
+        revision=row["revision"],
+        names=tuple(names.split("\t")) if names else (),
+    )
+
+
+def _thread(row: sqlite3.Row) -> Thread:
+    return Thread(
+        id=row["id"],
+        persona_id=row["persona_id"],
+        summary=row["summary"],
+        due_on=date.fromisoformat(row["due_on"]) if row["due_on"] else None,
+        status=row["status"],
+        outcome=row["outcome"],
+        last_asked_at=_dt(row["last_asked_at"]),
+        created_at=datetime.fromisoformat(row["created_at"]),
+        revision=row["revision"],
+    )
+
+
+def _entity(row: sqlite3.Row) -> Entity:
+    return Entity(
+        id=row["id"],
+        kind=row["kind"],
+        name=row["name"],
+        aliases=tuple(json.loads(row["aliases"])),
+        relation=row["relation"],
+    )
+
+
+def _canon(row: sqlite3.Row) -> CanonItem:
+    return CanonItem(
+        id=row["id"],
+        kind=row["kind"],
+        content=row["content"],
+        created_at=datetime.fromisoformat(row["created_at"]),
+    )
+
+
+async def memory_report(
+    memory: Memory, persona_id: str, limit: int = 50, before_id: int | None = None
+) -> dict:
+    """The memory view for the API: condensed notes only, with readable vividness."""
+    now = datetime.now(UTC)
+    today = now.date()
+    notes = await memory.notes(persona_id, limit=limit + 1, before_id=before_id)
+    page, more = notes[:limit], len(notes) > limit
+    rel = await memory.relationship(persona_id)
+    threads = await memory.threads(persona_id, ("open", "asked", "resolved"))
+    return {
+        "persona_id": persona_id,
+        "enabled": True,
+        **await memory.counts(persona_id),
+        "relationship": {
+            "sessions": rel.sessions,
+            "exchanges": rel.exchanges,
+            "first_met_at": rel.first_met_at.isoformat() if rel.first_met_at else None,
+            "support_style": rel.support_style,
+            "nicknames": list(rel.nicknames),
+            "boundaries": list(rel.boundaries),
+            "last_summary": rel.last_summary,
+            "last_summary_at": rel.last_summary_at.isoformat() if rel.last_summary_at else None,
+        },
+        "notes": [_note_view(n, now) for n in page],
+        "next_before_id": page[-1].id if more and page else None,
+        "threads": [
+            {
+                "id": t.id,
+                "summary": t.summary,
+                "due_on": t.due_on.isoformat() if t.due_on else None,
+                "status": t.status,
+                "ready": t.ready(today, now),
+                "outcome": t.outcome,
+                "last_asked_at": t.last_asked_at.isoformat() if t.last_asked_at else None,
+            }
+            for t in threads
+        ],
+        "people": [
+            {"id": e.id, "kind": e.kind, "name": e.name, "relation": e.relation}
+            for e in await memory.entities(persona_id)
+        ],
+        "canon": [
+            {
+                "id": c.id,
+                "kind": c.kind,
+                "content": c.content,
+                "created_at": c.created_at.isoformat(),
+            }
+            for c in await memory.canon(persona_id, limit=50)
+        ],
+    }
+
+
+def _note_view(note: Note, now: datetime) -> dict:
+    vivid = note.vividness(now)
+    return {
+        "id": note.id,
+        "kind": note.kind,
+        "origin": note.origin,
+        "gist": note.gist,
+        "detail": note.detail,
+        "vividness": vivid,
+        "vividness_label": VIVIDNESS_LABELS[vivid],
+        "pinned": note.pinned,
+        "people": list(note.names),
+        "recall_count": note.recall_count,
+        "last_recalled_at": note.last_recalled_at.isoformat() if note.last_recalled_at else None,
+        "created_at": note.created_at.isoformat(),
+    }

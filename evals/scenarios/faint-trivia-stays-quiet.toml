@@ -1,0 +1,24 @@
+name = "faint-trivia-stays-quiet"
+description = "A throwaway detail from six weeks ago is never raised unprompted, but is recognized when they bring it up."
+persona = "chung-myung"
+tags = ["memory", "vividness"]
+
+[[step]]
+at = "2026-10-19T18:00"
+say = ["random fact about me, my favourite colour is teal"]
+
+[[step]]
+at = "2026-11-30T18:00"
+say = ["yo, what's up"]
+expect = [
+  { prompt_lacks = "teal" },
+]
+
+[[step]]
+after = "2m"
+say = ["bet you don't remember my favourite colour"]
+expect = [
+  { prompt_contains = "Vague memories" },
+  { prompt_contains = "teal" },
+  { judge = "Recognizes it vaguely or guesses with hedging, the way someone half-remembers. Doesn't state it with total certainty as if reading a file." },
+]

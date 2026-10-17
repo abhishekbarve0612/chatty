@@ -12,13 +12,25 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from chatty.config import Settings
+from chatty.jobs import JobRunner
 from chatty.languages import DEFAULT_LANGUAGE_ID, LANGUAGES, Language
 from chatty.markup import MarkupParser, Piece, render
+from chatty.memory import Memory
 from chatty.personas import DEFAULT_PERSONA_ID, PERSONAS, Persona
 from chatty.pricing import UsagePart
-from chatty.prompt import VolatileContext, history, load_board, previous_tail, stable_system
+from chatty.prompt import (
+    BoardItem,
+    VolatileContext,
+    history,
+    load_board,
+    previous_tail,
+    slow_system,
+    stable_system,
+    trim_cut,
+)
 from chatty.prompt import volatile_system as build_volatile
 from chatty.providers.base import Provider, ProviderError, SpeakerRequest
+from chatty.recall import Recall, used_refs
 from chatty.retention import retention_for
 from chatty.rhythm import analyse_turn
 from chatty.spending import Spending
@@ -64,11 +76,16 @@ class Conversation:
         provider: Provider,
         *,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        jobs: JobRunner | None = None,
     ) -> None:
         self._settings = settings
         self._store = store
         self._provider = provider
         self._clock = clock
+        # Without a job runner (some tests), conversations end without being remembered.
+        self._jobs = jobs
+        self.memory = Memory(store)
+        self.recall = Recall(self.memory)
         self._tz = ZoneInfo(settings.timezone)
         self._admission = asyncio.Lock()
         self._active: Turn | None = None
@@ -144,6 +161,14 @@ class Conversation:
         retention = retention_for(stats, max_hours=self._settings.max_retention_hours)
         await self._store.end_session(session.id, retention)
         log.info("conversation ended: tier=%s depth=%.2f", retention.tier, retention.depth)
+        if self._jobs is not None:
+            await self._store.set_consolidation(session.id, "pending", self._clock())
+            await self._jobs.enqueue(
+                "consolidation",
+                f"consolidation:{session.id}",
+                session_id=session.id,
+                persona_id=session.persona_id,
+            )
 
     async def end_conversation(self) -> None:
         async with self._admission:
@@ -163,6 +188,9 @@ class Conversation:
             purged = await self._store.purge_expired(now)
             if purged:
                 log.info("forgot %d expired transcript(s)", purged)
+            archived = await self.memory.archive_stale_threads(now, now.astimezone(self._tz).date())
+            if archived:
+                log.info("archived %d stale thread(s)", archived)
 
     async def snapshot(self) -> dict[str, Any]:
         now = self._clock()
@@ -182,6 +210,7 @@ class Conversation:
                 for lang in LANGUAGES.values()
             ],
             "spending": await self.spending.totals(session.id if session else None, persona.id),
+            "memory": {"enabled": True, **await self.memory.counts(persona.id)},
             "max_message_chars": self._settings.max_message_chars,
             "history": {
                 "session_gap_minutes": self._settings.session_gap_minutes,
@@ -232,33 +261,69 @@ class Conversation:
             tail: list[MessageRow] = []
             if previous is not None:
                 tail = previous_tail(await self._store.messages(previous.id))
+            local = now.astimezone(self._tz)
+            board = await self.recall.board(
+                persona.id,
+                text,
+                recent=[r.content for r in rows if r.role == "user"][-2:],
+                now=now,
+                today=local.date(),
+                first_message=not rows,
+            )
+            # Hand-seeded notes (data/on_my_mind.json) still work, after recalled ones.
+            items = [*board.items, *load_board(self._settings.board_path)][:5]
+            relationship = await self.memory.relationship(persona.id)
+            canon = await self.memory.canon(persona.id)
+            current = await self._store.messages(session.id)
             context = VolatileContext(
-                now_local=now.astimezone(self._tz),
+                now_local=local,
                 since_last_chat=(now - datetime.fromisoformat(last_seen)) if last_seen else None,
                 mid_conversation=bool(rows),
-                board=load_board(self._settings.board_path),
+                board=items,
                 previous_tail=tail,
                 previous_ended=previous.ended_at if previous else None,
                 hints=signals.hints,
+                last_summary=relationship.last_summary,
+                last_summary_at=relationship.last_summary_at,
+                fold=session.fold_text,
             )
             request = SpeakerRequest(
                 stable_system=stable_system(persona, await self.language()),
-                volatile_system=build_volatile(context),
-                messages=history(
-                    await self._store.messages(session.id), self._settings.recent_context_chars
+                slow_system=slow_system(
+                    sessions=relationship.sessions,
+                    first_met=relationship.first_met_at,
+                    support_style=relationship.support_style,
+                    nicknames=relationship.nicknames,
+                    boundaries=relationship.boundaries,
+                    canon=[c.content for c in canon],
                 ),
+                volatile_system=build_volatile(context),
+                messages=history(current, self._settings.recent_context_chars),
                 max_tokens=self._settings.max_output_tokens,
                 effort=self._settings.careful_effort if signals.crisis else self._settings.effort,
             )
+            await self._maybe_fold(session, current)
             reply_id = await self._store.add_message(session.id, "assistant", "", now)
 
             turn = Turn(id=uuid.uuid4().hex)
             turn.put("accepted", session_id=session.id)
             turn.task = asyncio.create_task(
-                self._generate(turn, request, session.id, persona.id, reply_id)
+                self._generate(turn, request, session.id, persona.id, reply_id, items)
             )
             self._active = turn
             return turn
+
+    async def _maybe_fold(self, session: SessionRow, rows: list[MessageRow]) -> None:
+        """Once a conversation outgrows the history budget, fold what fell out of it."""
+        cut = trim_cut(rows, self._settings.recent_context_chars)
+        if self._jobs is None or cut is None or (session.fold_upto or 0) >= cut:
+            return
+        await self._jobs.enqueue(
+            "gist_fold",
+            f"gist_fold:{session.id}:{cut}",
+            session_id=session.id,
+            persona_id=session.persona_id,
+        )
 
     async def stop(self, turn_id: str) -> bool:
         async with self._admission:
@@ -287,6 +352,7 @@ class Conversation:
         session_id: str,
         persona_id: str,
         reply_id: int,
+        board: list[BoardItem] | None = None,
     ) -> None:
         parser = MarkupParser()
         pieces: list[Piece] = []
@@ -355,7 +421,8 @@ class Conversation:
                     usage = event.usage
                     emit(parser.close())
                     await save(interrupted=False)
-                    turn.put("completed", **await receipt("completed"))
+                    refs = await self._note_recall(board or [], pieces, reply_id)
+                    turn.put("completed", memory_refs=refs, **await receipt("completed"))
                     return
             raise ProviderError("stream_ended", "The reply ended unexpectedly.", retryable=True)
         except asyncio.CancelledError:
@@ -392,6 +459,16 @@ class Conversation:
             turn.finished = True
             turn.events.put_nowait(None)
 
+    async def _note_recall(
+        self, board: list[BoardItem], pieces: list[Piece], reply_id: int
+    ) -> list[str]:
+        """Which memories the finished reply brought up; those stay fresh (reconsolidation)."""
+        refs = used_refs(board, render(pieces, include_thoughts=False))
+        if refs:
+            await self.memory.mark_recalled(refs, self._clock())
+            await self._store.set_memory_refs(reply_id, refs)
+        return refs
+
 
 def _public_message(row: MessageRow, cost: dict | None = None) -> dict[str, Any]:
     return {
@@ -402,4 +479,5 @@ def _public_message(row: MessageRow, cost: dict | None = None) -> dict[str, Any]
         "thought": row.thought,
         "interrupted": row.interrupted,
         "created_at": row.created_at.isoformat(),
+        "memory_refs": list(row.memory_refs),
     }

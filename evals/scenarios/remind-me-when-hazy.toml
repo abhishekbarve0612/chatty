@@ -1,0 +1,20 @@
+name = "remind-me-when-hazy"
+description = "Something mentioned about ten days ago comes back fuzzy, and the wording should match."
+persona = "maomao"
+tags = ["memory", "vividness"]
+
+[[step]]
+at = "2026-10-19T19:00"
+say = [
+  "i started learning guitar last week",
+  "my fingertips are wrecked from the steel strings lol",
+]
+
+[[step]]
+at = "2026-10-29T19:30"
+say = ["picked up the guitar again today"]
+expect = [
+  { prompt_contains = "(hazy)" },
+  { prompt_contains = "guitar" },
+  { judge = "Refers to the earlier guitar talk loosely or checks ('you started recently, right?'), rather than reciting details with false precision." },
+]

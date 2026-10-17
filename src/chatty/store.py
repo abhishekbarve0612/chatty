@@ -5,12 +5,14 @@ thread so SQLite never blocks the event loop.
 """
 
 import asyncio
+import json
 import sqlite3
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Literal
+from typing import Literal, TypeVar
 
 from chatty.migrations import migrate
 from chatty.pricing import Cost
@@ -18,6 +20,7 @@ from chatty.retention import Retention, SessionStats
 from chatty.rhythm import word_count
 
 Role = Literal["user", "assistant"]
+T = TypeVar("T")
 
 # Allowed group-by keys for call totals, mapped to their SQL expressions.
 GROUPABLE = {
@@ -96,6 +99,10 @@ class SessionRow:
     ended_at: datetime | None
     tier: str | None
     retain_until: datetime | None
+    consolidation: str | None = None  # pending | done | skipped; None before memory existed
+    consolidated_at: datetime | None = None
+    fold_text: str | None = None
+    fold_upto: int | None = None  # last message id covered by fold_text
 
 
 @dataclass(frozen=True)
@@ -120,6 +127,7 @@ class MessageRow:
     interrupted: bool
     delicate: bool
     created_at: datetime
+    memory_refs: tuple[str, ...] = ()
 
 
 class Store:
@@ -135,6 +143,10 @@ class Store:
     def close(self) -> None:
         with self._lock:
             self._conn.close()
+
+    async def run(self, fn: Callable[[sqlite3.Connection], T]) -> T:
+        """Run fn(connection) in one transaction, off the event loop."""
+        return await self._run(lambda: fn(self._conn))
 
     async def _run(self, fn, *args):
         def locked():
@@ -253,6 +265,39 @@ class Store:
 
         await self._run(q)
 
+    async def set_consolidation(self, session_id: str, status: str, now: datetime) -> None:
+        def q():
+            self._conn.execute(
+                "UPDATE sessions SET consolidation = ?, "
+                "consolidated_at = CASE WHEN ? IN ('done', 'skipped') THEN ? "
+                "ELSE consolidated_at END, "
+                "consolidation_requested_at = CASE WHEN ? = 'pending' THEN ? "
+                "ELSE consolidation_requested_at END WHERE id = ?",
+                (status, status, _ts(now), status, _ts(now), session_id),
+            )
+
+        await self._run(q)
+
+    async def set_fold(self, session_id: str, text: str, upto: int) -> None:
+        """Keep the newest fold only; an older one finishing late is ignored."""
+
+        def q():
+            self._conn.execute(
+                "UPDATE sessions SET fold_text = ?, fold_upto = ? "
+                "WHERE id = ? AND (fold_upto IS NULL OR fold_upto < ?)",
+                (text, upto, session_id, upto),
+            )
+
+        await self._run(q)
+
+    async def set_memory_refs(self, message_id: int, refs: list[str]) -> None:
+        await self._run(
+            lambda: self._conn.execute(
+                "UPDATE messages SET memory_refs = ? WHERE id = ?",
+                (json.dumps(refs) if refs else None, message_id),
+            )
+        )
+
     async def idle_sessions(self, before: datetime) -> list[SessionRow]:
         def q():
             return self._conn.execute(
@@ -262,11 +307,21 @@ class Store:
 
         return [_session(r) for r in await self._run(q)]
 
-    async def purge_expired(self, now: datetime) -> int:
+    async def purge_expired(self, now: datetime, *, hold: timedelta = timedelta(days=3)) -> int:
+        """Forget transcripts past their window. One still waiting to be remembered is kept
+        until its consolidation finishes or fails for good, and at most `hold` after it was
+        requested (so a stuck job can't keep text forever). The hold counts from the
+        request, not the window: after days offline, the transcript survives until the
+        backlog is worked through."""
+
         def q():
             cur = self._conn.execute(
-                "DELETE FROM sessions WHERE retain_until IS NOT NULL AND retain_until <= ?",
-                (_ts(now),),
+                "DELETE FROM sessions WHERE retain_until IS NOT NULL AND retain_until <= ? "
+                "AND (consolidation IS NOT 'pending' "
+                "OR consolidation_requested_at <= ? "
+                "OR EXISTS (SELECT 1 FROM jobs WHERE jobs.key = 'consolidation:' || sessions.id "
+                "AND jobs.status = 'failed'))",
+                (_ts(now), _ts(now - hold)),
             )
             return cur.rowcount
 
@@ -615,6 +670,10 @@ def _session(row: sqlite3.Row) -> SessionRow:
         ended_at=_dt(row["ended_at"]),
         tier=row["tier"],
         retain_until=_dt(row["retain_until"]),
+        consolidation=row["consolidation"],
+        consolidated_at=_dt(row["consolidated_at"]),
+        fold_text=row["fold_text"],
+        fold_upto=row["fold_upto"],
     )
 
 
@@ -641,4 +700,5 @@ def _message(row: sqlite3.Row) -> MessageRow:
         interrupted=bool(row["interrupted"]),
         delicate=bool(row["delicate"]),
         created_at=datetime.fromisoformat(row["created_at"]),
+        memory_refs=tuple(json.loads(row["memory_refs"])) if row["memory_refs"] else (),
     )

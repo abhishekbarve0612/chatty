@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 
 from chatty.config import Settings
 from chatty.conversation import Conversation
-from chatty.evals.scenario import Check, Scenario, Step, parse_duration
+from chatty.evals.scenario import MEMORY_CHECKS, Check, Scenario, Step, parse_duration
 from chatty.jobs import JobRunner
 from chatty.providers.base import (
     Provider,
@@ -145,8 +145,12 @@ async def run_scenario(
     speaker: Provider,
     judge: Provider | None,
     base: Settings,
+    memory: Provider | None = None,
     data_dir: Path | None = None,
 ) -> ScenarioResult:
+    """Run one scenario. `memory` does consolidation and folds (default: the speaker)."""
+    from chatty.app import attach_memory
+
     tz = ZoneInfo(scenario.timezone)
     with tempfile.TemporaryDirectory(prefix="chatty-eval-") as tmp:
         settings = base.model_copy(
@@ -156,8 +160,10 @@ async def run_scenario(
         first = scenario.step[0].at if scenario.step else None
         clock = Clock((first or scenario.start).replace(tzinfo=tz))
         recorder = Recorder(speaker)
-        conversation = Conversation(settings, store, recorder, clock=clock)
         jobs = JobRunner(store, clock=clock)
+        conversation = Conversation(settings, store, recorder, clock=clock, jobs=jobs)
+        attach_memory(jobs, store, conversation, memory or speaker, settings, clock=clock)
+        live = judge is not None
         try:
             await conversation.update_settings(
                 persona_id=scenario.persona, language=scenario.language
@@ -165,7 +171,7 @@ async def run_scenario(
             result = ScenarioResult(scenario.name)
             for number, step in enumerate(scenario.step, start=1):
                 await _run_step(
-                    number, step, conversation, jobs, clock, recorder, judge, tz, result
+                    number, step, conversation, jobs, clock, recorder, judge, tz, result, live
                 )
             overall = await conversation.spending.overall()
             result.usd = overall["all"].get("usd") or 0.0
@@ -185,6 +191,7 @@ async def _run_step(
     judge: Provider | None,
     tz: ZoneInfo,
     result: ScenarioResult,
+    live: bool,
 ) -> None:
     if step.at is not None:
         at = step.at if step.at.tzinfo else step.at.replace(tzinfo=tz)
@@ -193,14 +200,17 @@ async def _run_step(
         clock.now = at
     elif step.after is not None:
         clock.now += parse_duration(step.after)
-    # What the server's sweeper and job runner would have done while time passed.
+    # What the server's sweeper and job runner would have done while time passed: end
+    # quiet conversations, remember them, then forget transcripts that are done with.
     await conversation.sweep()
     await jobs.run_due()
+    await conversation.sweep()
 
     if step.end:
         await conversation.end_conversation()
     if step.persona or step.language:
         await conversation.update_settings(persona_id=step.persona, language=step.language)
+    await jobs.run_due()  # remember anything that just ended
 
     reply = Reply()
     for i, message in enumerate(step.say):
@@ -212,6 +222,11 @@ async def _run_step(
         result.transcript.append(("you", reply.describe()))
 
     for check in step.expect:
+        if check.live_only and not live:
+            result.checks.append(
+                CheckResult(number, f"{check.kind}: {check.value}", "skip", "runs with --live")
+            )
+            continue
         outcome = await _check(number, check, recorder.last, reply, result, conversation, judge)
         if check.pending and outcome.status == "fail":
             outcome.status, outcome.detail = "pending", check.pending
@@ -235,6 +250,8 @@ async def _check(
     def outcome(ok: bool, detail: str = "") -> CheckResult:
         return CheckResult(number, label, "pass" if ok else "fail", detail)
 
+    if check.kind in MEMORY_CHECKS:
+        return await _memory_check(number, label, check, conversation)
     if reply.error:
         return CheckResult(number, label, "fail", f"the reply failed ({reply.error})")
     if check.kind in ("prompt_contains", "prompt_lacks", "sheet_contains", "effort"):
@@ -293,3 +310,27 @@ async def _judge(
     return CheckResult(
         number, label, "pass" if verdict.passed else "fail", f"{verdict.score}/5 {verdict.reason}"
     )
+
+
+async def _memory_check(
+    number: int, label: str, check: Check, conversation: Conversation
+) -> CheckResult:
+    persona = await conversation.persona()
+    memory = conversation.memory
+    notes = await memory.notes(persona.id, limit=500)
+    threads = await memory.threads(persona.id, ("open", "asked"))
+    if check.kind == "notes_at_most":
+        ok = len(notes) <= check.value
+        return CheckResult(number, label, "pass" if ok else "fail", f"{len(notes)} notes")
+    if check.kind == "thread_due":
+        dues = sorted(t.due_on.isoformat() for t in threads if t.due_on)
+        ok = check.value in {t.due_on for t in threads}
+        return CheckResult(number, label, "pass" if ok else "fail", f"due: {dues or 'none'}")
+    canon = await memory.canon(persona.id, limit=100)
+    relationship = await memory.relationship(persona.id)
+    texts = [f"{n.gist} {n.detail} {' '.join(n.names)}" for n in notes]
+    texts += [t.summary for t in threads] + [c.content for c in canon]
+    texts.append(relationship.last_summary or "")
+    found = any(check.value.casefold() in t.casefold() for t in texts)
+    ok = found if check.kind == "memory_has" else not found
+    return CheckResult(number, label, "pass" if ok else "fail", f"{len(notes)} notes")

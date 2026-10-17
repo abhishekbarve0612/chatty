@@ -2,7 +2,7 @@
 
 A conversational companion that feels like texting a friend rather than querying an assistant. It replies instantly, has its own personality, sometimes visibly hesitates before saying something delicate, and remembers the way people do: today's chat in detail, older ones only roughly.
 
-This is the **Phase 0 "vibe" prototype**: the conversation itself, with no long-term memory yet. See [the review and proposals](docs/superpowers/specs/2026-10-16-chatty-review-and-proposals.md) for the overall design and [the Phase 0 plan](docs/superpowers/plans/2026-10-16-chatty-phase0.md) for what is built here.
+This is a working prototype: the conversation, plus durable memory (Phase B of the [roadmap](docs/superpowers/plans/2026-10-17-chatty-memory-roadmap.md)). See [the review and proposals](docs/superpowers/specs/2026-10-16-chatty-review-and-proposals.md) for the overall design and [the Phase 0 plan](docs/superpowers/plans/2026-10-16-chatty-phase0.md) for what is built here.
 
 ## What works now
 
@@ -21,7 +21,8 @@ This is the **Phase 0 "vibe" prototype**: the conversation itself, with no long-
 - **Time awareness.** The character knows the time of day for you and how long it has been since you last talked.
 - **Spending you can follow.** Three live totals show this conversation, the current character's lifetime usage, and the whole app. Each reply has an expandable cost receipt. Open any total to inspect replies and background tasks, filter by work type or model, load older calls, or export the filtered ledger as CSV. Estimates distinguish missing usage from zero charges; demo mode preserves earlier paid history. The ledger stores usage metadata, never message text. See the [usage API](docs/api/usage.md).
 - **English or Hinglish.** Pick the reply language app-wide. In Hinglish, characters text in Hindi and English mixed, in English letters, and lean back toward English when you write in English. See the [language API](docs/api/language.md).
-- **"On my mind" notes.** You can seed these by hand to try memory callbacks before automatic memory exists (see below).
+- **Memory.** When a conversation ends, the character remembers what mattered: a few condensed notes, people, dated follow-ups ("how did the interview go?"), what it said about itself, and how you like to be supported. Before every reply, matching memories come back as vivid, hazy or faint, and the wording follows. Memory is per character, fades with age, and is refreshed when it comes up. Small talk costs no model call. See the [memory API](docs/api/memory.md).
+- **"On my mind" notes.** You can still seed extra notes by hand (see below).
 
 ## Run it
 
@@ -62,7 +63,7 @@ Copy `examples/on_my_mind.json` to `data/on_my_mind.json` and edit it. Each note
 - **hazy** notes come up loosely ("wasn't there an interview thing?").
 - **faint** notes are never raised by the character, only recognized if you mention them.
 
-Phase 1 replaces this file with automatic recall.
+Automatic memory now fills the board; hand-seeded notes are added after recalled ones.
 
 ## Privacy
 
@@ -97,6 +98,10 @@ A check marked `pending` describes behaviour that isn't built yet: it's reported
 | `src/chatty/migrations.py` | Versioned schema steps (`PRAGMA user_version`) |
 | `src/chatty/jobs.py` | Persistent background jobs: retries, restart recovery, batch polling |
 | `src/chatty/structured.py` | JSON model calls, validated, with one repair attempt |
+| `src/chatty/memory.py` | Notes, people, threads, canon and relationship; vividness |
+| `src/chatty/consolidation.py` | Turning a finished conversation into memory |
+| `src/chatty/recall.py` | Choosing what's on the character's mind before each reply |
+| `src/chatty/fold.py` | "Earlier today" gist for very long conversations |
 | `src/chatty/evals/` | Scenario runner and `python -m chatty.evals` |
 | `src/chatty/prompt.py` | Stable (cached) character sheet plus volatile per-turn context |
 | `src/chatty/markup.py` | Streaming parser for `<pause>`, `<split>`, and `<react>` |

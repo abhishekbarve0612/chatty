@@ -1,0 +1,14 @@
+name = "small-talk-leaves-no-notes"
+description = "A hello and goodnight is counted as a conversation but leaves nothing to remember, without a model call."
+persona = "shinchan"
+tags = ["memory", "cost"]
+
+[[step]]
+at = "2026-10-19T22:00"
+say = ["hi", "ok gn"]
+
+[[step]]
+after = "1h"
+expect = [
+  { notes_at_most = 0 },
+]

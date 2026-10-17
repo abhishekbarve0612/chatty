@@ -111,7 +111,107 @@ def _jobs(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX jobs_due ON jobs(kind, status, run_after)")
 
 
-MIGRATIONS: tuple[Step, ...] = (_base, _jobs)
+def _memory(conn: sqlite3.Connection) -> None:
+    # Durable memory: condensed notes, never transcripts. Everything is scoped to one
+    # character (persona_id): a character only knows what was said to it.
+    for statement in (
+        """CREATE TABLE notes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            persona_id TEXT NOT NULL,
+            kind TEXT NOT NULL
+                CHECK (kind IN ('event', 'preference', 'fact', 'feeling', 'shared_ref')),
+            origin TEXT NOT NULL CHECK (origin IN ('user_said', 'character_said', 'inferred')),
+            gist TEXT NOT NULL,
+            detail TEXT NOT NULL DEFAULT '',
+            gist_rung INTEGER NOT NULL DEFAULT 0,
+            salience REAL NOT NULL DEFAULT 0.3,
+            pinned INTEGER NOT NULL DEFAULT 0,
+            recall_count INTEGER NOT NULL DEFAULT 0,
+            last_recalled_at TEXT,
+            source_session_id TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            revision INTEGER NOT NULL DEFAULT 1
+        )""",
+        "CREATE INDEX notes_by_persona ON notes(persona_id, created_at)",
+        # Search index over a note's text and the names linked to it; rowid = notes.id.
+        """CREATE VIRTUAL TABLE notes_fts USING fts5(
+            gist, detail, names, tokenize = 'porter unicode61 remove_diacritics 2'
+        )""",
+        """CREATE TABLE entities (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            persona_id TEXT NOT NULL,
+            kind TEXT NOT NULL DEFAULT 'person'
+                CHECK (kind IN ('person', 'pet', 'place', 'project', 'other')),
+            name TEXT NOT NULL COLLATE NOCASE,
+            aliases TEXT NOT NULL DEFAULT '[]',
+            relation TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE (persona_id, name)
+        )""",
+        """CREATE TABLE note_entities (
+            note_id INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+            entity_id INTEGER NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+            PRIMARY KEY (note_id, entity_id)
+        )""",
+        # Unfinished stories worth following up. 'Ready' is computed (open and due), not
+        # stored. Elapsed time alone never resolves a thread; it only archives it.
+        """CREATE TABLE threads (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            persona_id TEXT NOT NULL,
+            summary TEXT NOT NULL,
+            due_on TEXT,
+            status TEXT NOT NULL DEFAULT 'open'
+                CHECK (status IN ('open', 'asked', 'resolved', 'dismissed', 'archived')),
+            outcome TEXT,
+            last_asked_at TEXT,
+            source_session_id TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            revision INTEGER NOT NULL DEFAULT 1
+        )""",
+        "CREATE INDEX threads_by_persona ON threads(persona_id, status, due_on)",
+        # What a character has said about itself, kept beside (never inside) its sheet.
+        """CREATE TABLE canon (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            persona_id TEXT NOT NULL,
+            kind TEXT NOT NULL
+                CHECK (kind IN ('self_fact', 'opinion', 'promise', 'running_joke')),
+            content TEXT NOT NULL,
+            source_session_id TEXT,
+            created_at TEXT NOT NULL
+        )""",
+        "CREATE INDEX canon_by_persona ON canon(persona_id, created_at)",
+        """CREATE TABLE relationship (
+            persona_id TEXT PRIMARY KEY,
+            sessions INTEGER NOT NULL DEFAULT 0,
+            exchanges INTEGER NOT NULL DEFAULT 0,
+            first_met_at TEXT,
+            support_style TEXT NOT NULL DEFAULT 'unknown'
+                CHECK (support_style IN ('vent', 'advice', 'mixed', 'unknown')),
+            nicknames TEXT NOT NULL DEFAULT '[]',
+            boundaries TEXT NOT NULL DEFAULT '[]',
+            last_summary TEXT,
+            last_summary_at TEXT,
+            updated_at TEXT NOT NULL,
+            revision INTEGER NOT NULL DEFAULT 1
+        )""",
+        # pending -> done | skipped. NULL for conversations from before memory existed.
+        "ALTER TABLE sessions ADD COLUMN consolidation TEXT",
+        "ALTER TABLE sessions ADD COLUMN consolidated_at TEXT",
+        # When it was handed to consolidation: a pending transcript is held from here.
+        "ALTER TABLE sessions ADD COLUMN consolidation_requested_at TEXT",
+        # A long conversation's oldest part, folded into a short gist ("earlier today").
+        "ALTER TABLE sessions ADD COLUMN fold_text TEXT",
+        "ALTER TABLE sessions ADD COLUMN fold_upto INTEGER",
+        # Which memories a reply drew on, as ids ("note:12", "thread:3"). No text.
+        "ALTER TABLE messages ADD COLUMN memory_refs TEXT",
+    ):
+        conn.execute(statement)
+
+
+MIGRATIONS: tuple[Step, ...] = (_base, _jobs, _memory)
 
 
 def migrate(conn: sqlite3.Connection, steps: tuple[Step, ...] = MIGRATIONS) -> int:

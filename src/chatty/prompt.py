@@ -77,6 +77,11 @@ Vividness = Literal["vivid", "hazy", "faint"]
 class BoardItem(BaseModel):
     text: str
     vividness: Vividness = "vivid"
+    # Set for recalled memories: "note:12" or "thread:3", and what to look for in the
+    # reply to tell whether it was brought up (see recall.used_refs).
+    ref: str | None = None
+    names: list[str] = []
+    keys: list[str] = []
 
 
 def load_board(path: Path) -> list[BoardItem]:
@@ -100,6 +105,48 @@ class VolatileContext:
     previous_tail: list[MessageRow]
     previous_ended: datetime | None
     hints: tuple[str, ...]
+    # How the last remembered conversation went, when its transcript is gone.
+    last_summary: str | None = None
+    last_summary_at: datetime | None = None
+    # The start of a long conversation, folded into a gist ("earlier today").
+    fold: str | None = None
+
+
+# Nobody remembers how a chat from weeks ago ended; past this, notes carry the meaning.
+LAST_SUMMARY_FADES = timedelta(days=14)
+
+
+def slow_system(
+    *,
+    sessions: int,
+    first_met: datetime | None,
+    support_style: str,
+    nicknames: tuple[str, ...],
+    boundaries: tuple[str, ...],
+    canon: list[str],
+) -> str:
+    """The friendship so far. Changes only when a conversation is remembered, so it can
+    be cached between turns: no relative times, nothing that moves every turn."""
+    lines: list[str] = []
+    if sessions:
+        since = f" since {first_met:%B %Y}" if first_met else ""
+        lines.append(f"You two have talked {sessions} time{'s' if sessions != 1 else ''}{since}.")
+    style = {
+        "vent": "When something's wrong they mostly want to be heard, not fixed.",
+        "advice": "When something's wrong they usually want practical help.",
+        "mixed": "When something's wrong they like to be heard first, then some help.",
+    }.get(support_style)
+    if style:
+        lines.append(style)
+    if nicknames:
+        lines.append(f"Names you use with each other: {', '.join(nicknames)}.")
+    if boundaries:
+        lines.append("\nThey asked you not to bring these up. Don't, unless they do:")
+        lines += [f"- {b}" for b in boundaries]
+    if canon:
+        lines.append("\nThings you've said about yourself before (stay consistent):")
+        lines += [f"- {c}" for c in canon]
+    return "\n".join(lines)
 
 
 def _ago(delta: timedelta) -> str:
@@ -139,6 +186,17 @@ def volatile_system(ctx: VolatileContext) -> str:
         for m in ctx.previous_tail:
             who = "them" if m.role == "user" else "you"
             lines.append(f"{who}: {m.content.replace('<split>', ' / ')}")
+    elif (
+        ctx.last_summary
+        and not ctx.mid_conversation
+        and ctx.last_summary_at is not None
+        and ctx.now_local - ctx.last_summary_at < LAST_SUMMARY_FADES
+    ):
+        when = _ago(ctx.now_local - ctx.last_summary_at.astimezone(ctx.now_local.tzinfo))
+        lines.append(f"\nLast time you talked ({when}), roughly: {ctx.last_summary}")
+
+    if ctx.fold:
+        lines.append(f"\nEarlier in this conversation, roughly: {ctx.fold}")
 
     if ctx.hints:
         lines.append("\nFor this reply:")
@@ -152,10 +210,8 @@ def volatile_system(ctx: VolatileContext) -> str:
 TRIM_STEP = 6
 
 
-def history(
-    rows: list[MessageRow], budget_chars: int, *, step: int = TRIM_STEP
-) -> tuple[ChatMessage, ...]:
-    """Current-session turns within the budget, merged into alternating roles.
+def trim_cut(rows: list[MessageRow], budget_chars: int, *, step: int = TRIM_STEP) -> int | None:
+    """The id of the newest message left out of the history, or None if all fit.
 
     The newest message is always kept. When older ones must go, the cut moves forward in
     whole steps, which can leave a little budget unused but keeps the prefix stable.
@@ -166,9 +222,18 @@ def history(
     while start > 0 and used + sizes[start - 1] <= budget_chars:
         start -= 1
         used += sizes[start]
-    if start > 0:
-        start = min(-(-start // step) * step, len(kept) - 1)
-    picked = kept[max(start, 0) :]
+    if start == 0:
+        return None
+    start = min(-(-start // step) * step, len(kept) - 1)
+    return kept[start - 1].id
+
+
+def history(
+    rows: list[MessageRow], budget_chars: int, *, step: int = TRIM_STEP
+) -> tuple[ChatMessage, ...]:
+    """Current-session turns within the budget, merged into alternating roles."""
+    cut = trim_cut(rows, budget_chars, step=step)
+    picked = [r for r in rows if r.content and (cut is None or r.id > cut)]
 
     merged: list[ChatMessage] = []
     for row in picked:

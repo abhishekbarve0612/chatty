@@ -21,6 +21,8 @@ from pydantic import BaseModel
 from chatty.config import Role, Settings
 from chatty.conversation import Conversation, TurnRejected
 from chatty.jobs import JobRunner
+from chatty.memory import memory_report
+from chatty.personas import PERSONAS
 from chatty.providers.base import Provider
 from chatty.store import CallFilter, Store
 
@@ -125,6 +127,32 @@ def build_roles(settings: Settings, speaker: Provider | None = None) -> ModelRol
     return ModelRoles(get("speaker"), get("memory"), get("judge"))
 
 
+def attach_memory(
+    jobs: JobRunner,
+    store: Store,
+    conversation: Conversation,
+    provider: Provider,
+    settings: Settings,
+    clock=None,
+) -> None:
+    """Register the background memory work: consolidation and conversation folds."""
+    from chatty.consolidation import Consolidator
+    from chatty.fold import Folder
+
+    consolidator = Consolidator(
+        store,
+        conversation.memory,
+        provider,
+        conversation.spending,
+        tz=ZoneInfo(settings.timezone),
+        effort=settings.memory_effort,
+        clock=clock or (lambda: datetime.now(UTC)),
+    )
+    folder = Folder(store, provider, conversation.spending, effort=settings.memory_effort)
+    jobs.register("consolidation", consolidator.run)
+    jobs.register("gist_fold", folder.run)
+
+
 def create_app(
     settings: Settings | None = None,
     *,
@@ -138,11 +166,12 @@ def create_app(
         store = Store(settings.db_path)
         roles = build_roles(settings, provider)
         speaker = roles.speaker
-        conversation = Conversation(settings, store, speaker)
+        jobs = JobRunner(store, clock=lambda: datetime.now(UTC))
+        conversation = Conversation(settings, store, speaker, jobs=jobs)
+        attach_memory(jobs, store, conversation, roles.memory, settings)
         app.state.conversation = conversation
         app.state.provider = speaker
         app.state.roles = roles
-        jobs = JobRunner(store, clock=lambda: datetime.now(UTC))
         app.state.jobs = jobs
         await jobs.start()
 
@@ -192,14 +221,36 @@ def create_app(
     async def diagnostics(request: Request) -> dict:
         """Local metadata for debugging background work. Never contains message text."""
         roles: ModelRoles = request.app.state.roles
+        timings = sorted(conv(request).recall.timings_ms)
+
+        def pct(q: float) -> float | None:
+            return (
+                round(timings[min(int(q * len(timings)), len(timings) - 1)], 2) if timings else None
+            )
+
         return {
             "models": {
                 "speaker": roles.speaker.model,
                 "memory": roles.memory.model,
                 "judge": roles.judge.model,
             },
+            "recall": {"samples": len(timings), "p50_ms": pct(0.5), "p95_ms": pct(0.95)},
             **await request.app.state.jobs.diagnostics(),
         }
+
+    @app.get("/api/memory")
+    async def memory(
+        request: Request,
+        persona_id: str | None = None,
+        limit: int = Query(50, ge=1, le=200),
+        before_id: int | None = None,
+    ) -> dict:
+        """What a character remembers, for reading. Defaults to the current character."""
+        conversation = conv(request)
+        persona_id = persona_id or (await conversation.persona()).id
+        if persona_id not in PERSONAS:
+            raise TurnRejected("unknown_persona", "No character with that id.", 422)
+        return await memory_report(conversation.memory, persona_id, limit, before_id)
 
     @app.get("/api/state")
     async def state(request: Request) -> dict:

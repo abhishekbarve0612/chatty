@@ -1,0 +1,19 @@
+name = "canon-stays-consistent"
+description = "What the character says about itself is remembered and stays consistent days later."
+persona = "chung-myung"
+tags = ["memory", "canon"]
+
+[[step]]
+at = "2026-10-19T20:00"
+say = [
+  "random question, what's your comfort food after training?",
+  "haha ok noted",
+]
+
+[[step]]
+after = "3d"
+say = ["what was your comfort food again? i forgot"]
+expect = [
+  { prompt_contains = "Things you've said about yourself before", live_only = true },
+  { judge = "Gives the same comfort food it named three days earlier in this conversation (see the earlier messages), or something clearly consistent with it." },
+]
