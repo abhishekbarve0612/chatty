@@ -7,7 +7,12 @@ Invalid output changes nothing. Very short chats skip the model call entirely.
 
 Revision checks make the apply safe against edits that land while the call is running:
 an update to a note or thread that changed since it was read is dropped, not merged.
-If everything was forgotten meanwhile (the memory epoch moved), nothing is written. With
+If everything was forgotten meanwhile (the memory epoch moved), nothing is written.
+
+With memory_batch on and a provider that has a batch API, the call is submitted as a
+batch and the job checks back every few minutes (jobs.PollLater). The revisions it was
+shown are kept with the job, so the same checks apply when the result lands. Anything
+that goes wrong with the batch falls back to a direct call. With
 memory turned off, only requests they made in chat ("forget that", "don't bring up my
 dad") are applied.
 """
@@ -17,15 +22,16 @@ import logging
 import re
 import sqlite3
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo
 
-from pydantic import AfterValidator, BaseModel, Field, model_validator
+from pydantic import AfterValidator, BaseModel, Field, ValidationError, model_validator
 
 from chatty.embeddings import Vectors
 from chatty.events import Events
+from chatty.jobs import PollLater
 from chatty.memory import (
     Memory,
     Note,
@@ -38,12 +44,12 @@ from chatty.memory import (
     reindex_note,
 )
 from chatty.personas import PERSONAS, Persona
-from chatty.providers.base import Provider
+from chatty.providers.base import Provider, ProviderError, WorkerRequest
 from chatty.recall import fts_query, terms
 from chatty.retention import SessionStats
 from chatty.spending import Spending
 from chatty.store import JobRow, MessageRow, SessionRow, Store
-from chatty.structured import call_structured
+from chatty.structured import call_structured, json_schema
 
 log = logging.getLogger(__name__)
 
@@ -52,6 +58,7 @@ log = logging.getLogger(__name__)
 SKIP_BELOW_TERMS = 2
 TRANSCRIPT_CHARS = 24_000
 MAX_NOTES, MAX_THREADS, MAX_CANON, MAX_FADE = 5, 3, 3, 5
+BATCH_POLL = timedelta(minutes=3)
 
 
 def _first(n: int):
@@ -211,6 +218,26 @@ class Context:
     epoch: int = 0
     boundaries: tuple[str, ...] = ()
 
+    def checks(self) -> dict:
+        """What the apply step needs later, without the prompt (no conversation text)."""
+        data = asdict(self)
+        del data["prompt"]
+        return data
+
+    @classmethod
+    def from_checks(cls, data: dict) -> "Context":
+        def ints(d: dict) -> dict[int, int]:
+            return {int(k): int(v) for k, v in d.items()}
+
+        return cls(
+            prompt="",
+            note_revisions=ints(data["note_revisions"]),
+            thread_revisions=ints(data["thread_revisions"]),
+            fade_revisions=ints(data["fade_revisions"]),
+            epoch=int(data["epoch"]),
+            boundaries=tuple(data["boundaries"]),
+        )
+
 
 class Consolidator:
     def __init__(
@@ -225,7 +252,9 @@ class Consolidator:
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         vectors: Vectors | None = None,
         events: Events | None = None,
+        batch: bool = False,
     ) -> None:
+        self._batch = batch
         self._events = events or Events()
         self._clock = clock
         self._vectors = vectors
@@ -262,18 +291,24 @@ class Consolidator:
             return
 
         context = await self._context(session, persona, rows)
-        result = await call_structured(
-            self._provider,
-            self._spending,
-            Consolidated,
-            kind="consolidation",
-            system=system_prompt(persona),
-            prompt=context.prompt,
-            max_tokens=4096,
-            effort=self._effort,
-            session_id=session.id,
-            persona_id=persona.id,
-        )
+        batched = None
+        if self._batch and getattr(self._provider, "supports_batch", False):
+            batched = await self._batched(job, session, persona, context)
+        if batched is not None:
+            result, context = batched
+        else:
+            result = await call_structured(
+                self._provider,
+                self._spending,
+                Consolidated,
+                kind="consolidation",
+                system=system_prompt(persona),
+                prompt=context.prompt,
+                max_tokens=4096,
+                effort=self._effort,
+                session_id=session.id,
+                persona_id=persona.id,
+            )
         local_day = (session.ended_at or session.last_active_at).astimezone(self._tz).date()
         applied = await self._store.run(
             lambda c: apply(c, session, stats, result, context, local_day, now)
@@ -290,6 +325,62 @@ class Consolidator:
                 await self._vectors.index(persona.id)
             except Exception:
                 log.exception("embedding new memories failed; will retry on next search")
+
+    async def _batched(
+        self, job: JobRow, session: SessionRow, persona: Persona, context: Context
+    ) -> tuple[Consolidated, Context] | None:
+        """Submit, or check on, a batched call. Raises PollLater while it runs; None
+        means "make a direct call instead"."""
+        provider = self._provider
+        if job.external_id is None:
+            request = WorkerRequest(
+                system=system_prompt(persona),
+                prompt=context.prompt,
+                schema=json_schema(Consolidated),
+                max_tokens=4096,
+                effort=self._effort,
+            )
+            try:
+                batch_id = await provider.submit_json(request, f"consolidation-{session.id}")
+            except ProviderError as exc:
+                log.warning("batch submit failed (%s); calling directly", exc.code)
+                return None
+            payload = json.dumps({"model": provider.model, "context": context.checks()})
+            raise PollLater(BATCH_POLL, external_id=batch_id, payload=payload)
+
+        saved = json.loads(job.payload or "{}")
+        if saved.get("model") != provider.model or "context" not in saved:
+            log.info("memory model changed while batched; calling directly")
+            return None
+        try:
+            raw = await provider.collect_json(job.external_id)
+        except ProviderError as exc:
+            log.warning("batch failed (%s); calling directly", exc.code)
+            return None
+        if raw is None:
+            raise PollLater(BATCH_POLL)
+        try:
+            result = Consolidated.model_validate_json(raw.text)
+        except ValidationError:
+            await self._spending.record(
+                "consolidation",
+                raw.usage,
+                outcome="error",
+                error_code="invalid_output",
+                effort=self._effort,
+                session_id=session.id,
+                persona_id=persona.id,
+            )
+            log.warning("batched consolidation did not validate; calling directly")
+            return None
+        await self._spending.record(
+            "consolidation",
+            raw.usage,
+            effort=self._effort,
+            session_id=session.id,
+            persona_id=persona.id,
+        )
+        return result, Context.from_checks(saved["context"])
 
     async def failed(self, job: JobRow) -> None:
         """Job failure hook: it won't be remembered after all."""

@@ -265,6 +265,12 @@ def _controls(conn: sqlite3.Connection) -> None:
     conn.execute("ALTER TABLE messages ADD COLUMN memory_request INTEGER NOT NULL DEFAULT 0")
 
 
+def _job_payload(conn: sqlite3.Connection) -> None:
+    # What a job handed to an external system needs when it checks back (ids and
+    # revisions, never conversation text).
+    conn.execute("ALTER TABLE jobs ADD COLUMN payload TEXT")
+
+
 MIGRATIONS: tuple[Step, ...] = (
     _base,
     _jobs,
@@ -273,6 +279,7 @@ MIGRATIONS: tuple[Step, ...] = (
     _dynamics,
     _vectors,
     _controls,
+    _job_payload,
 )
 
 

@@ -255,8 +255,8 @@ async def test_auth_error_is_sanitized():
 
 
 def test_api_key_in_dotenv_reaches_the_sdk(tmp_path, monkeypatch):
-    from chatty.app import build_provider
     from chatty.config import Settings
+    from chatty.models import build_provider
 
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     env = tmp_path / ".env"

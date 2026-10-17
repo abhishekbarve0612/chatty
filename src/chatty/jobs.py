@@ -27,10 +27,13 @@ Handler = Callable[[JobRow], Awaitable[None]]
 class PollLater(Exception):
     """The job was handed to an external system; check back after `delay`."""
 
-    def __init__(self, delay: timedelta, external_id: str | None = None) -> None:
+    def __init__(
+        self, delay: timedelta, external_id: str | None = None, payload: str | None = None
+    ) -> None:
         super().__init__("poll later")
         self.delay = delay
         self.external_id = external_id
+        self.payload = payload
 
 
 class JobRunner:
@@ -102,6 +105,7 @@ class JobRunner:
                 self._clock(),
                 run_after=self._clock() + later.delay,
                 external_id=later.external_id,
+                payload=later.payload,
             )
         except asyncio.CancelledError:
             # Shutting down: leave it 'running' so the next start requeues it.

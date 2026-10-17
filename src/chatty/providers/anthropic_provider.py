@@ -17,6 +17,7 @@ sits after the breakpoint.
 """
 
 import contextlib
+import dataclasses
 from collections.abc import AsyncIterator, Iterator
 
 import anthropic
@@ -57,6 +58,8 @@ _CACHE = {"type": "ephemeral"}
 
 class AnthropicProvider:
     name = "anthropic"
+    # Worker calls can go through the Message Batches API (half price, slower).
+    supports_batch = True
 
     def __init__(
         self,
@@ -137,8 +140,8 @@ class AnthropicProvider:
         else:
             yield ProviderEvent("done", usage=usage)
 
-    async def complete_json(self, request: WorkerRequest) -> WorkerResult:
-        params = {
+    def _json_params(self, request: WorkerRequest) -> dict:
+        return {
             "model": self.model,
             "max_tokens": request.max_tokens,
             "system": [{"type": "text", "text": request.system}],
@@ -148,6 +151,9 @@ class AnthropicProvider:
                 "format": {"type": "json_schema", "schema": request.schema},
             },
         }
+
+    async def complete_json(self, request: WorkerRequest) -> WorkerResult:
+        params = self._json_params(request)
         with _mapped_errors():
             if self._fallbacks:
                 final = await self._client.beta.messages.create(
@@ -155,17 +161,47 @@ class AnthropicProvider:
                 )
             else:
                 final = await self._client.messages.create(**params)
+        return _json_result(final)
 
-        usage = _final_usage(final)
-        if final.stop_reason == "refusal":
-            raise ProviderError("declined", "The model declined this task.", retryable=False)
-        text = "".join(b.text for b in final.content if b.type == "text")
-        if final.stop_reason == "max_tokens":
-            raise ProviderError("truncated", "The result was cut off.", retryable=True)
-        return WorkerResult(text=text, usage=usage)
+    async def submit_json(self, request: WorkerRequest, custom_id: str) -> str:
+        """Queue one structured call as a Message Batch. Returns the batch id."""
+        with _mapped_errors():
+            batch = await self._client.messages.batches.create(
+                requests=[{"custom_id": custom_id, "params": self._json_params(request)}]
+            )
+        return batch.id
+
+    async def collect_json(self, batch_id: str) -> WorkerResult | None:
+        """The batch's result, or None while it is still running. A batch that errored,
+        expired or was canceled raises a ProviderError."""
+        with _mapped_errors():
+            batch = await self._client.messages.batches.retrieve(batch_id)
+            if batch.processing_status != "ended":
+                return None
+            async for entry in await self._client.messages.batches.results(batch_id):
+                if entry.result.type != "succeeded":
+                    raise ProviderError(
+                        f"batch_{entry.result.type}",
+                        f"The batched call {entry.result.type}.",
+                        retryable=True,
+                    )
+                result = _json_result(entry.result.message)
+                usage = tuple(dataclasses.replace(u, batch=True) for u in result.usage)
+                return WorkerResult(text=result.text, usage=usage)
+        raise ProviderError("batch_empty", "The batch had no result.", retryable=True)
 
     async def aclose(self) -> None:
         await self._client.close()
+
+
+def _json_result(final) -> WorkerResult:
+    usage = _final_usage(final)
+    if final.stop_reason == "refusal":
+        raise ProviderError("declined", "The model declined this task.", retryable=False)
+    text = "".join(b.text for b in final.content if b.type == "text")
+    if final.stop_reason == "max_tokens":
+        raise ProviderError("truncated", "The result was cut off.", retryable=True)
+    return WorkerResult(text=text, usage=usage)
 
 
 def _rejects_system_role(exc: anthropic.BadRequestError) -> bool:

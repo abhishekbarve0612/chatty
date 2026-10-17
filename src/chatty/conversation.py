@@ -114,7 +114,7 @@ class Conversation:
         return await self._store.get_setting("thoughts_display") or "tap"
 
     async def cost_display(self) -> str:
-        return await self._store.get_setting("cost_display") or "reply"
+        return await self._store.get_setting("cost_display") or "total"
 
     async def language(self) -> Language:
         language_id = await self._store.get_setting("language") or DEFAULT_LANGUAGE_ID

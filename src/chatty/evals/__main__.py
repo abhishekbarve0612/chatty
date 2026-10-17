@@ -15,10 +15,10 @@ import sys
 from dataclasses import asdict
 from pathlib import Path
 
-from chatty.app import build_provider
 from chatty.config import Settings
 from chatty.evals.runner import CheckResult, ScenarioResult, run_scenario
 from chatty.evals.scenario import load_dir
+from chatty.models import build_provider
 from chatty.providers.fake import FakeProvider
 
 DEFAULT_DIR = Path(__file__).resolve().parents[3] / "evals" / "scenarios"

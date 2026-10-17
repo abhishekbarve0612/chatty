@@ -1,7 +1,7 @@
 # Chatty roadmap: memory first
 
 Date: 2026-10-17
-Status: accepted 2026-10-17. Phases A–F built 2026-10-17 (see their "As built" notes). This replaces the build order in [review §10](../specs/2026-10-16-chatty-review-and-proposals.md) and the "Next" section of the [Phase 0 plan](2026-10-16-chatty-phase0.md). The design spec and the review stay as reference material: borrow from them where they help, but don't treat them as requirements.
+Status: accepted 2026-10-17. Phases A–G built 2026-10-17 (see their "As built" notes). This replaces the build order in [review §10](../specs/2026-10-16-chatty-review-and-proposals.md) and the "Next" section of the [Phase 0 plan](2026-10-16-chatty-phase0.md). The design spec and the review stay as reference material: borrow from them where they help, but don't treat them as requirements.
 
 ## Where we are
 
@@ -488,6 +488,14 @@ This fits with your plan to add model selection yourself, so the scope may shift
   - `PATCH /api/settings {speaker_model, memory_model}`. A speaker change applies from the next reply; a memory change applies to the next job.
 - **Batch consolidation:** when `provider.supports_batch`, consolidation jobs are submitted to the Message Batches API (`status=submitted`, `external_id=batch id`). The runner polls every few minutes, and the results are applied through the same validator. Until a result lands, the transcript fallback from B3 covers continuity.
 - **Spending:** `cost_display` defaults to `total` (decision 2), and per-reply receipts are opt-in.
+
+**As built (2026-10-17):**
+- **Model specs** (`providers/catalog.py`): `provider:model`, or a bare Claude name. Only the first colon splits, so `ollama:qwen3:8b` works. Presets cover Ollama, OpenRouter, Groq, Gemini and OpenAI (or any compatible server through `CHATTY_OPENAI_BASE_URL`). `CHATTY_PROVIDER=live` turns on real models (`anthropic` still works as the old name).
+- **`providers/openai_compat.py`** (httpx2, which the Anthropic SDK already uses): one system message, then the history, with the volatile context at the end of the current user message so the prefix stays cacheable. `<think>` blocks are stripped from streams and from JSON. JSON tries schema mode, then object mode, then the schema in the prompt, and remembers which worked. No usage reported means `unknown`, not $0.
+- **Pricing:** `UsagePart` gained `free`, `reported` and `batch`. Status `free` covers local models, OpenRouter `:free` and `CHATTY_FREE_TIER` providers. Batched calls cost half.
+- **Router (`models.py`):** every component holds a `RoleProvider` that looks up the role's model on each call, so picks apply from the next reply or job without rebuilding anything. Roles on one model share a provider. Picks persist in settings; judge and careful follow the speaker unless configured. `GET /api/models` serves the picker catalog.
+- **Batch consolidation** is opt-in (`CHATTY_MEMORY_BATCH=true`), so memories form promptly by default and evals stay fast. The job submits, stores the revisions and epoch it was shown in `jobs.payload` (migration 8, no conversation text), and polls every 3 minutes. Results go through the same validation and revision checks. A failed, expired or invalid batch, or a memory model changed mid-batch, falls back to a direct call.
+- **Not verified live:** the compat adapter is tested against mocked HTTP only (no Ollama or keys here), and the batch path against a fake. Ollama model discovery (`/api/tags`) isn't wired into the catalog yet.
 
 ---
 

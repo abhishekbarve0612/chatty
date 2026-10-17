@@ -4,8 +4,8 @@ from zoneinfo import ZoneInfo
 import pytest
 from pydantic import BaseModel
 
-from chatty.app import build_roles
 from chatty.config import Settings
+from chatty.models import Router
 from chatty.providers.fake import FakeProvider
 from chatty.spending import Spending
 from chatty.store import CallFilter, Store
@@ -85,9 +85,9 @@ def test_roles_share_a_provider_when_the_model_is_the_same(tmp_path):
     settings = Settings(
         provider="anthropic", anthropic_api_key="k", data_dir=tmp_path, _env_file=None
     )
-    roles = build_roles(settings)
-    assert roles.speaker is roles.memory is roles.judge
-    assert len(roles.distinct()) == 1
+    router = Router(settings)
+    assert router.get("speaker") is router.get("memory") is router.get("judge")
+    assert router.roles.memory.model == "claude-opus-5-5"
 
 
 def test_roles_get_their_own_model_when_configured(tmp_path):
@@ -99,11 +99,11 @@ def test_roles_get_their_own_model_when_configured(tmp_path):
         data_dir=tmp_path,
         _env_file=None,
     )
-    roles = build_roles(settings)
-    assert roles.speaker.model == "claude-haiku-5-5"
-    assert roles.memory.model == "claude-sonnet-5-5"
-    assert roles.judge is roles.speaker
-    assert len(roles.distinct()) == 2
+    router = Router(settings)
+    assert router.roles.speaker.model == "claude-haiku-5-5"
+    assert router.roles.memory.model == "claude-sonnet-5-5"
+    assert router.get("judge") is router.get("speaker")
+    assert router.get("memory") is not router.get("speaker")
 
 
 def test_schema_drops_limits_providers_reject_but_pydantic_keeps_them():

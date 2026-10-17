@@ -115,6 +115,7 @@ class JobRow:
     status: str
     attempts: int
     external_id: str | None
+    payload: str | None = None
 
 
 @dataclass(frozen=True)
@@ -173,6 +174,9 @@ class Store:
                 (key, value),
             )
         )
+
+    async def delete_setting(self, key: str) -> None:
+        await self._run(lambda: self._conn.execute("DELETE FROM settings WHERE key = ?", (key,)))
 
     # sessions
 
@@ -579,17 +583,19 @@ class Store:
         run_after: datetime | None = None,
         external_id: str | None = None,
         error_code: str | None = None,
+        payload: str | None = None,
     ) -> None:
         def q():
             self._conn.execute(
                 "UPDATE jobs SET status = ?, updated_at = ?, "
                 "run_after = COALESCE(?, run_after), external_id = COALESCE(?, external_id), "
-                "error_code = ? WHERE id = ?",
+                "payload = COALESCE(?, payload), error_code = ? WHERE id = ?",
                 (
                     status,
                     _ts(now),
                     _ts(run_after) if run_after else None,
                     external_id,
+                    payload,
                     error_code,
                     job_id,
                 ),
@@ -744,6 +750,7 @@ def _job(row: sqlite3.Row) -> JobRow:
         status=row["status"],
         attempts=row["attempts"],
         external_id=row["external_id"],
+        payload=row["payload"],
     )
 
 

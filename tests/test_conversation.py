@@ -279,9 +279,10 @@ async def test_demo_mode_counts_tokens_but_costs_nothing(settings, store, clock)
 
 async def test_cost_display_setting(settings, store, clock):
     conv = Conversation(settings, store, FakeProvider(chunk_delay=0), clock=clock)
-    assert (await conv.snapshot())["cost_display"] == "reply"
-    await conv.update_settings(cost_display="total")
+    # A running total by default; per-reply receipts are opt-in.
     assert (await conv.snapshot())["cost_display"] == "total"
+    await conv.update_settings(cost_display="reply")
+    assert (await conv.snapshot())["cost_display"] == "reply"
     with pytest.raises(TurnRejected):
         await conv.update_settings(cost_display="loud")
 

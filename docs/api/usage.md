@@ -60,10 +60,11 @@ One logged request.
   "error_code": null,           // e.g. "rate_limited", "provider_unreachable", "declined"
   "duration_ms": 2140,
   "effort": "low",
-  "model": "claude-haiku-5-5",  // the model that was billed; with a fallback, the one that finished
+  "model": "claude-haiku-5-5",  // the model that was billed; with a fallback, the one that finished.
+                                // Other providers' models are "provider:model" ("ollama:qwen3:8b")
   "session_id": null, "persona_id": null, "persona_name": null, "message_id": null,
   "created_at": "2026-10-16T07:51:54.951002+00:00",
-  "status": "exact",            // exact | partial (lower bound) | unpriced | demo | unknown
+  "status": "exact",            // exact | partial (lower bound) | unpriced | demo | unknown | free
   "usd": 0.000545,
   "uncached_usd": 0.000545,
   "input_tokens": 3200, "cache_write_tokens": 0, "cache_read_tokens": 0, "output_tokens": 450,
@@ -74,7 +75,9 @@ One logged request.
 How to read the cost fields:
 
 - **`status: "partial"`**: the call was cut short before its output was reported. `usd` is the least it cost.
-- **`usd: null`**: the cost is unknown. Show it as unknown, never as $0.
+- **`usd: null`**: the cost is unknown. Show it as unknown, never as $0. That covers `unpriced` (a model with no known price) and `unknown` (the provider didn't report usage).
+- **`status: "free"`**: a local model (Ollama), an OpenRouter `:free` model, or a provider listed in `CHATTY_FREE_TIER`. `usd` is 0, and tokens are shown when the provider reported them.
+- Batched memory calls (`CHATTY_MEMORY_BATCH`) are priced at half the list rate (`batch_discount` in the price table).
 
 ## Endpoints
 
@@ -144,7 +147,7 @@ The reply's terminal event on `POST /api/turns` (`completed`, `stopped` or `erro
 
 This is the "what did this round cost" number. `GET /api/state` returns the same `spending` and a `cost` on each assistant message.
 
-`cost_display` (`reply` | `total` | `off`, set with `PATCH /api/settings`) is a stored display preference for the UI. Logging never depends on it.
+`cost_display` (`reply` | `total` | `off`, set with `PATCH /api/settings`) is a stored display preference for the UI. It defaults to `total`: a running total stays visible, and per-reply receipts are opt-in (`reply`). Logging never depends on it.
 
 `GET /api/spending` is the older conversation-focused report used by the current Spending sheet. It still works, but new UI should use the endpoints above.
 

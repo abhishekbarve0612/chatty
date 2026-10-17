@@ -13,13 +13,24 @@ Role = Literal["speaker", "memory", "judge", "careful"]
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="CHATTY_", env_file=".env", extra="ignore")
 
-    # "fake" needs no credentials and is used for tests and offline UI work.
-    provider: Literal["fake", "anthropic"] = "fake"
-    # The speaker: the model that writes every reply.
+    # "fake" needs no credentials and is used for tests and offline UI work. "live" (or
+    # "anthropic", the older name) sends each role to the provider its model names.
+    provider: Literal["fake", "live", "anthropic"] = "fake"
+    # The speaker: the model that writes every reply. A model is "provider:model"
+    # ("ollama:qwen3:8b", "openrouter:…", "groq:…", "gemini:…", "openai:…") or a bare
+    # Claude name. The model picker (PATCH /api/settings) can override speaker and memory.
     model: str = "claude-opus-5-5"
     # Background memory work (consolidation, summaries). Defaults to the speaker model.
     memory_model: str | None = None
     memory_effort: Literal["low", "medium", "high"] = "low"
+    # Send consolidation through a batch API where the memory model's provider has one
+    # (Anthropic: half price, results within minutes to hours).
+    memory_batch: bool = False
+    # Extra models to offer in the picker, comma-separated specs.
+    models: str = ""
+    # Providers you use on a free tier (comma-separated, e.g. "groq,gemini"): their calls
+    # count as free. Local Ollama and OpenRouter ":free" models always do.
+    free_tier: str = ""
     # Grades eval scenarios (python -m chatty.evals --live). Defaults to the speaker model.
     judge_model: str | None = None
     # Replies when a message suggests a crisis. Defaults to the speaker model; set a
@@ -38,6 +49,24 @@ class Settings(BaseSettings):
         default=None,
         validation_alias=AliasChoices("CHATTY_ANTHROPIC_API_KEY", "ANTHROPIC_API_KEY"),
     )
+    openrouter_api_key: SecretStr | None = Field(
+        default=None,
+        validation_alias=AliasChoices("CHATTY_OPENROUTER_API_KEY", "OPENROUTER_API_KEY"),
+    )
+    groq_api_key: SecretStr | None = Field(
+        default=None, validation_alias=AliasChoices("CHATTY_GROQ_API_KEY", "GROQ_API_KEY")
+    )
+    gemini_api_key: SecretStr | None = Field(
+        default=None,
+        validation_alias=AliasChoices("CHATTY_GEMINI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"),
+    )
+    openai_api_key: SecretStr | None = Field(
+        default=None, validation_alias=AliasChoices("CHATTY_OPENAI_API_KEY", "OPENAI_API_KEY")
+    )
+    # Where to find Ollama, and an "openai:" endpoint other than OpenAI's own (LM Studio,
+    # vLLM, llama.cpp server…).
+    ollama_base_url: str | None = None
+    openai_base_url: str | None = None
     # Everyday turns stay fast; delicate turns may be raised one level (see rhythm.py).
     effort: Literal["low", "medium", "high"] = "low"
     careful_effort: Literal["low", "medium", "high"] = "medium"
@@ -59,6 +88,21 @@ class Settings(BaseSettings):
     # how deep the conversation was (see retention.py), never longer than this.
     max_retention_hours: int = Field(default=72, ge=1)
     max_message_chars: int = Field(default=8_000, ge=100)
+
+    def api_key(self, provider: str) -> str | None:
+        key = getattr(self, f"{provider}_api_key", None)
+        return key.get_secret_value() if key else None
+
+    def base_url(self, provider: str) -> str | None:
+        return getattr(self, f"{provider}_base_url", None)
+
+    @property
+    def free_tiers(self) -> frozenset[str]:
+        return frozenset(p.strip() for p in self.free_tier.split(",") if p.strip())
+
+    @property
+    def offered_models(self) -> list[str]:
+        return [m.strip() for m in self.models.split(",") if m.strip()]
 
     def model_for(self, role: Role) -> str:
         if role == "memory":

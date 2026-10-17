@@ -8,7 +8,6 @@ import json
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Annotated, Literal
@@ -20,12 +19,13 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from chatty import embeddings
-from chatty.config import Role, Settings
+from chatty.config import Settings
 from chatty.controls import check_persona
 from chatty.conversation import Conversation, TurnRejected
 from chatty.events import TYPES as EVENT_TYPES
 from chatty.jobs import JobRunner
 from chatty.memory import memory_report
+from chatty.models import ModelRoles, Router
 from chatty.providers.base import Provider
 from chatty.store import CallFilter, Store
 
@@ -82,6 +82,9 @@ class SettingsBody(BaseModel):
     thoughts_display: str | None = None
     cost_display: str | None = None
     language: str | None = None
+    # Model picker: a model spec, or null to go back to the configured model.
+    speaker_model: str | None = None
+    memory_model: str | None = None
 
 
 class NoteEdit(BaseModel):
@@ -117,53 +120,6 @@ def _sse(kind: str, data: dict) -> str:
     return f"event: {kind}\ndata: {json.dumps(data)}\n\n"
 
 
-def build_provider(settings: Settings, role: Role = "speaker") -> Provider:
-    if settings.provider == "anthropic":
-        from chatty.providers.anthropic_provider import AnthropicProvider
-
-        key = settings.anthropic_api_key
-        return AnthropicProvider(
-            settings.model_for(role),
-            fallbacks=settings.fallbacks,
-            api_key=key.get_secret_value() if key else None,
-        )
-    from chatty.providers.fake import FakeProvider
-
-    return FakeProvider()
-
-
-@dataclass(frozen=True)
-class ModelRoles:
-    """Which provider serves each kind of work. Roles on the same model share one."""
-
-    speaker: Provider
-    memory: Provider
-    judge: Provider
-    careful: Provider
-
-    def distinct(self) -> list[Provider]:
-        seen: list[Provider] = []
-        for p in (self.speaker, self.memory, self.judge, self.careful):
-            if not any(p is s for s in seen):
-                seen.append(p)
-        return seen
-
-
-def build_roles(settings: Settings, speaker: Provider | None = None) -> ModelRoles:
-    """A provider passed in (tests, embedding) serves every role."""
-    if speaker is not None:
-        return ModelRoles(speaker, speaker, speaker, speaker)
-    by_model: dict[str, Provider] = {}
-
-    def get(role: Role) -> Provider:
-        model = settings.model_for(role)
-        if model not in by_model:
-            by_model[model] = build_provider(settings, role)
-        return by_model[model]
-
-    return ModelRoles(get("speaker"), get("memory"), get("judge"), get("careful"))
-
-
 def attach_memory(
     jobs: JobRunner,
     store: Store,
@@ -187,6 +143,7 @@ def attach_memory(
         clock=clock or (lambda: datetime.now(UTC)),
         vectors=vectors,
         events=conversation.events,
+        batch=settings.memory_batch,
     )
     folder = Folder(store, provider, conversation.spending, effort=settings.memory_effort)
     jobs.register("consolidation", consolidator.run, on_failure=consolidator.failed)
@@ -204,7 +161,12 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         store = Store(settings.db_path)
-        roles = build_roles(settings, provider)
+        # A provider passed in (tests) serves every role.
+        router = Router(
+            settings, store=store, factory=(lambda _spec: provider) if provider else None
+        )
+        await router.load()
+        roles = router.roles
         speaker = roles.speaker
         jobs = JobRunner(store, clock=lambda: datetime.now(UTC))
         embedder = embeddings.build(settings.embeddings, settings.data_dir)
@@ -216,6 +178,7 @@ def create_app(
         app.state.conversation = conversation
         app.state.provider = speaker
         app.state.roles = roles
+        app.state.router = router
         app.state.jobs = jobs
         await jobs.start()
 
@@ -236,8 +199,7 @@ def create_app(
                 await task
             await jobs.stop()
             await conversation.shutdown()
-            for p in roles.distinct():
-                await p.aclose()
+            await router.aclose()
             store.close()
 
     app = FastAPI(title="Chatty", lifespan=lifespan)
@@ -377,8 +339,18 @@ def create_app(
     async def state(request: Request) -> dict:
         return await conv(request).snapshot()
 
+    @app.get("/api/models")
+    async def models(request: Request) -> dict:
+        """The model picker: each role's model, the providers, and models to offer."""
+        return request.app.state.router.catalog()
+
     @app.patch("/api/settings")
     async def update_settings(body: SettingsBody, request: Request) -> dict:
+        router: Router = request.app.state.router
+        # Applies from the next reply (speaker) or the next background job (memory).
+        for role, key in (("speaker", "speaker_model"), ("memory", "memory_model")):
+            if key in body.model_fields_set:
+                await router.choose(role, getattr(body, key))
         await conv(request).update_settings(
             persona_id=body.persona_id,
             thoughts_display=body.thoughts_display,

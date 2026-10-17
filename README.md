@@ -50,6 +50,8 @@ ANTHROPIC_API_KEY=sk-ant-...
 
 `CHATTY_MODEL` picks the speaker model; `CHATTY_MEMORY_MODEL` and `CHATTY_JUDGE_MODEL` optionally put background memory work and eval grading on other models. The default is `claude-opus-5-5` at low effort. `claude-haiku-5-5` is much cheaper and faster, and is worth comparing for chat. Server-side refusal fallback is on for models that support it (`CHATTY_FALLBACKS=false` turns it off).
 
+Other providers work through one OpenAI-compatible adapter: name the model as `provider:model`, for example `CHATTY_PROVIDER=live` with `CHATTY_MODEL=ollama:qwen3:8b` for a free local model, or `openrouter:…`, `groq:…`, `gemini:…` and `openai:…` with that provider's key. Local and free-tier calls show as free; a provider that reports no usage shows an unknown cost, never $0. The speaker and memory models can also be switched at runtime through the [models API](docs/api/models.md). `CHATTY_MEMORY_BATCH=true` remembers conversations through Claude's Message Batches API at half price.
+
 For frontend development with hot reload, run the backend as above and `npm --prefix web run dev` (it proxies `/api` to port 8000).
 
 ### Try the notebook
@@ -99,6 +101,7 @@ A check marked `pending` describes behaviour that isn't built yet: it's reported
 
 | Path | What it is |
 | --- | --- |
+| `src/chatty/models.py` | Which model serves each role; the model picker |
 | `src/chatty/conversation.py` | Turn handling: one active reply, interruption, streaming events, session gaps |
 | `src/chatty/migrations.py` | Versioned schema steps (`PRAGMA user_version`) |
 | `src/chatty/jobs.py` | Persistent background jobs: retries, restart recovery, batch polling |
@@ -118,5 +121,5 @@ A check marked `pending` describes behaviour that isn't built yet: it's reported
 | `src/chatty/rhythm.py` | Cheap per-turn hints: delicate moments, question streaks, closers, pause budget |
 | `src/chatty/retention.py` | Depth-based transcript retention |
 | `src/chatty/personas.py` | The four character sheets, pause motives and recall styles |
-| `src/chatty/providers/` | Provider-neutral interface (streamed replies and JSON worker calls), Claude adapter, offline fake |
+| `src/chatty/providers/` | Provider-neutral interface (streamed replies and JSON worker calls), Claude adapter (with batches), OpenAI-compatible adapter (Ollama, OpenRouter, Groq, Gemini, OpenAI), provider catalog, offline fake |
 | `web/src/` | React client: SSE parsing, reply pacing, chat UI |

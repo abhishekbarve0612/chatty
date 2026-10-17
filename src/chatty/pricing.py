@@ -3,6 +3,11 @@
 Prices are Anthropic list prices in USD per million tokens, copied from the pricing page
 on PRICES_AS_OF. They are estimates of what a turn costs at list price: the real bill
 can differ (discounts, regional pricing, price changes), so the UI always shows the date.
+
+Models on other providers (providers/openai_compat.py) are named "provider:model". A
+local or free-tier one is marked free by its provider and costs $0 with status "free";
+any other is "unpriced" unless it has a rate here. A provider that didn't report usage
+gives an "unknown" cost, never $0.
 """
 
 from dataclasses import dataclass, field
@@ -11,7 +16,10 @@ from typing import Literal
 PRICES_AS_OF = "2026-10-16"
 PRICE_SOURCE = "https://platform.claude.com/docs/en/about-claude/pricing"
 
-CostStatus = Literal["exact", "partial", "unpriced", "demo", "unknown"]
+CostStatus = Literal["exact", "partial", "unpriced", "demo", "unknown", "free"]
+
+# The Message Batches API bills every token at half price.
+BATCH_DISCOUNT = 0.5
 
 
 @dataclass(frozen=True)
@@ -55,6 +63,12 @@ class UsagePart:
     cache_write_tokens: int = 0
     cache_read_tokens: int = 0
     output_tokens: int | None = None
+    # A local or free-tier model: no charge whatever the tokens.
+    free: bool = False
+    # False when the provider sent no usage at all: the tokens (and cost) are unknown.
+    reported: bool = True
+    # Run through a batch API, at BATCH_DISCOUNT.
+    batch: bool = False
 
 
 @dataclass(frozen=True)
@@ -104,21 +118,28 @@ def price(parts: tuple[UsagePart, ...], *, demo: bool = False) -> Cost:
     model = parts[-1].model
     if demo:
         return Cost(status="demo", usd=0.0, model=model, output_tokens=output_tokens, **totals)
+    if all(p.free for p in parts):
+        return Cost(status="free", usd=0.0, model=model, output_tokens=output_tokens, **totals)
+    if any(not p.reported and not p.free for p in parts):
+        return Cost(status="unknown", usd=None, model=model, output_tokens=None, **totals)
 
     split = {"input": 0.0, "cache_write": 0.0, "cache_read": 0.0, "output": 0.0}
     uncached = 0.0
     for part in parts:
+        if part.free:
+            continue
         prompt = part.input_tokens + part.cache_write_tokens + part.cache_read_tokens
         rate = rate_for(part.model, prompt)
         if rate is None:
             return Cost(
                 status="unpriced", usd=None, model=model, output_tokens=output_tokens, **totals
             )
-        split["input"] += part.input_tokens * rate.input / 1e6
-        split["cache_write"] += part.cache_write_tokens * rate.cache_write / 1e6
-        split["cache_read"] += part.cache_read_tokens * rate.cache_read / 1e6
-        split["output"] += (part.output_tokens or 0) * rate.output / 1e6
-        uncached += prompt * rate.input / 1e6 + (part.output_tokens or 0) * rate.output / 1e6
+        k = BATCH_DISCOUNT if part.batch else 1.0
+        split["input"] += k * part.input_tokens * rate.input / 1e6
+        split["cache_write"] += k * part.cache_write_tokens * rate.cache_write / 1e6
+        split["cache_read"] += k * part.cache_read_tokens * rate.cache_read / 1e6
+        split["output"] += k * (part.output_tokens or 0) * rate.output / 1e6
+        uncached += k * (prompt * rate.input + (part.output_tokens or 0) * rate.output) / 1e6
 
     return Cost(
         status="partial" if output_tokens is None else "exact",
@@ -135,6 +156,7 @@ def price_table() -> dict:
     return {
         "as_of": PRICES_AS_OF,
         "source": PRICE_SOURCE,
+        "batch_discount": BATCH_DISCOUNT,
         "per_million_tokens": {
             model: {
                 "input": r.input,
