@@ -12,77 +12,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
+from chatty.migrations import migrate
 from chatty.pricing import Cost
 from chatty.retention import Retention, SessionStats
 from chatty.rhythm import word_count
 
 Role = Literal["user", "assistant"]
-
-_SCHEMA = """
-CREATE TABLE IF NOT EXISTS settings (
-    key TEXT PRIMARY KEY,
-    value TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS sessions (
-    id TEXT PRIMARY KEY,
-    persona_id TEXT NOT NULL,
-    started_at TEXT NOT NULL,
-    last_active_at TEXT NOT NULL,
-    ended_at TEXT,
-    depth REAL,
-    tier TEXT,
-    retain_until TEXT
-);
-CREATE TABLE IF NOT EXISTS messages (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-    role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
-    content TEXT NOT NULL,
-    thought TEXT,
-    interrupted INTEGER NOT NULL DEFAULT 0,
-    delicate INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS messages_by_session ON messages(session_id, id);
-
--- Every model call the app makes, with tokens and estimated cost. Metadata only: no
--- message text, and no foreign keys, so totals outlive the transcripts they came from.
-CREATE TABLE IF NOT EXISTS spend (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    kind TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    session_id TEXT,
-    persona_id TEXT,
-    message_id INTEGER,
-    model TEXT,
-    status TEXT NOT NULL,
-    usd REAL,
-    uncached_usd REAL,
-    input_tokens INTEGER NOT NULL DEFAULT 0,
-    cache_write_tokens INTEGER NOT NULL DEFAULT 0,
-    cache_read_tokens INTEGER NOT NULL DEFAULT 0,
-    output_tokens INTEGER,
-    input_usd REAL,
-    cache_write_usd REAL,
-    cache_read_usd REAL,
-    output_usd REAL
-);
-CREATE INDEX IF NOT EXISTS spend_by_session ON spend(session_id);
-CREATE INDEX IF NOT EXISTS spend_by_message ON spend(message_id);
-"""
-
-# Columns added to the call log after it first shipped; added in place on older databases.
-_SPEND_COLUMNS = {
-    "background": "INTEGER NOT NULL DEFAULT 0",
-    "outcome": "TEXT NOT NULL DEFAULT 'unrecorded'",
-    "error_code": "TEXT",
-    "duration_ms": "INTEGER",
-    "effort": "TEXT",
-}
-_SPEND_INDEXES = """
-CREATE INDEX IF NOT EXISTS spend_by_time ON spend(created_at);
-CREATE INDEX IF NOT EXISTS spend_by_kind ON spend(kind, created_at);
-"""
 
 # Allowed group-by keys for call totals, mapped to their SQL expressions.
 GROUPABLE = {
@@ -164,6 +99,18 @@ class SessionRow:
 
 
 @dataclass(frozen=True)
+class JobRow:
+    id: int
+    kind: str
+    key: str
+    session_id: str | None
+    persona_id: str | None
+    status: str
+    attempts: int
+    external_id: str | None
+
+
+@dataclass(frozen=True)
 class MessageRow:
     id: int
     session_id: str
@@ -182,17 +129,8 @@ class Store:
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA foreign_keys = ON")
         self._conn.execute("PRAGMA journal_mode = WAL")
-        self._conn.executescript(_SCHEMA)
-        self._migrate()
+        migrate(self._conn)
         self._lock = threading.Lock()
-
-    def _migrate(self) -> None:
-        existing = {row["name"] for row in self._conn.execute("PRAGMA table_info(spend)")}
-        for column, definition in _SPEND_COLUMNS.items():
-            if column not in existing:
-                self._conn.execute(f"ALTER TABLE spend ADD COLUMN {column} {definition}")
-        self._conn.executescript(_SPEND_INDEXES)
-        self._conn.commit()
 
     def close(self) -> None:
         with self._lock:
@@ -487,6 +425,126 @@ class Store:
         rows = await self._run(lambda: self._conn.execute(sql, params).fetchall())
         return [_totals_dict(r) for r in rows if r["calls"]]
 
+    # background jobs
+
+    async def enqueue_job(
+        self,
+        kind: str,
+        key: str,
+        now: datetime,
+        *,
+        run_after: datetime,
+        session_id: str | None = None,
+        persona_id: str | None = None,
+    ) -> bool:
+        """Add a job unless one with the same key exists. Returns whether it was added."""
+
+        def q():
+            cur = self._conn.execute(
+                "INSERT INTO jobs(kind, key, session_id, persona_id, run_after, created_at, "
+                "updated_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(key) DO NOTHING",
+                (kind, key, session_id, persona_id, _ts(run_after), _ts(now), _ts(now)),
+            )
+            return cur.rowcount == 1
+
+        return await self._run(q)
+
+    async def due_jobs(self, kinds: list[str], now: datetime, limit: int = 20) -> list[JobRow]:
+        if not kinds:
+            return []
+        marks = ", ".join("?" for _ in kinds)
+
+        def q():
+            return self._conn.execute(
+                f"SELECT * FROM jobs WHERE kind IN ({marks}) "
+                "AND status IN ('pending', 'submitted') AND run_after <= ? "
+                "ORDER BY run_after, id LIMIT ?",
+                (*kinds, _ts(now), limit),
+            ).fetchall()
+
+        return [_job(r) for r in await self._run(q)]
+
+    async def claim_job(self, job: JobRow, now: datetime) -> bool:
+        """Mark a due job as running. A fresh attempt counts; polling a submitted one doesn't."""
+
+        def q():
+            cur = self._conn.execute(
+                "UPDATE jobs SET status = 'running', updated_at = ?, "
+                "attempts = attempts + CASE WHEN status = 'pending' THEN 1 ELSE 0 END "
+                "WHERE id = ? AND status = ?",
+                (_ts(now), job.id, job.status),
+            )
+            return cur.rowcount == 1
+
+        return await self._run(q)
+
+    async def set_job(
+        self,
+        job_id: int,
+        status: str,
+        now: datetime,
+        *,
+        run_after: datetime | None = None,
+        external_id: str | None = None,
+        error_code: str | None = None,
+    ) -> None:
+        def q():
+            self._conn.execute(
+                "UPDATE jobs SET status = ?, updated_at = ?, "
+                "run_after = COALESCE(?, run_after), external_id = COALESCE(?, external_id), "
+                "error_code = ? WHERE id = ?",
+                (
+                    status,
+                    _ts(now),
+                    _ts(run_after) if run_after else None,
+                    external_id,
+                    error_code,
+                    job_id,
+                ),
+            )
+
+        await self._run(q)
+
+    async def requeue_interrupted_jobs(self, now: datetime) -> int:
+        """Jobs left 'running' by a crash or restart become due again. The interrupted run
+        still counts as an attempt, so a job that takes the process down can't loop."""
+
+        def q():
+            cur = self._conn.execute(
+                "UPDATE jobs SET status = CASE WHEN external_id IS NULL THEN 'pending' "
+                "ELSE 'submitted' END, updated_at = ? WHERE status = 'running'",
+                (_ts(now),),
+            )
+            return cur.rowcount
+
+        return await self._run(q)
+
+    async def get_job(self, key: str) -> JobRow | None:
+        def q():
+            return self._conn.execute("SELECT * FROM jobs WHERE key = ?", (key,)).fetchone()
+
+        row = await self._run(q)
+        return _job(row) if row else None
+
+    async def job_counts(self) -> list[dict]:
+        def q():
+            return self._conn.execute(
+                "SELECT kind, status, COUNT(*) AS n, MAX(updated_at) AS last_at FROM jobs "
+                "GROUP BY kind, status ORDER BY kind, status"
+            ).fetchall()
+
+        return [dict(r) for r in await self._run(q)]
+
+    async def recent_job_failures(self, limit: int = 10) -> list[dict]:
+        def q():
+            return self._conn.execute(
+                "SELECT id, kind, error_code, attempts, updated_at FROM jobs "
+                "WHERE error_code IS NOT NULL ORDER BY updated_at DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+
+        return [dict(r) for r in await self._run(q)]
+
     async def messages(self, session_id: str) -> list[MessageRow]:
         def q():
             return self._conn.execute(
@@ -557,6 +615,19 @@ def _session(row: sqlite3.Row) -> SessionRow:
         ended_at=_dt(row["ended_at"]),
         tier=row["tier"],
         retain_until=_dt(row["retain_until"]),
+    )
+
+
+def _job(row: sqlite3.Row) -> JobRow:
+    return JobRow(
+        id=row["id"],
+        kind=row["kind"],
+        key=row["key"],
+        session_id=row["session_id"],
+        persona_id=row["persona_id"],
+        status=row["status"],
+        attempts=row["attempts"],
+        external_id=row["external_id"],
     )
 
 

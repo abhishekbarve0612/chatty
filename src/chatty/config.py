@@ -6,13 +6,22 @@ from typing import Literal
 from pydantic import AliasChoices, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+# Kinds of model work; each can run on its own model (see Settings.model_for).
+Role = Literal["speaker", "memory", "judge"]
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="CHATTY_", env_file=".env", extra="ignore")
 
     # "fake" needs no credentials and is used for tests and offline UI work.
     provider: Literal["fake", "anthropic"] = "fake"
+    # The speaker: the model that writes every reply.
     model: str = "claude-opus-5-5"
+    # Background memory work (consolidation, summaries). Defaults to the speaker model.
+    memory_model: str | None = None
+    memory_effort: Literal["low", "medium", "high"] = "low"
+    # Grades eval scenarios (python -m chatty.evals --live). Defaults to the speaker model.
+    judge_model: str | None = None
     # Read from the environment or .env. When unset, the SDK falls back to its own
     # resolution (for example an `ant auth login` profile).
     anthropic_api_key: SecretStr | None = Field(
@@ -40,6 +49,13 @@ class Settings(BaseSettings):
     # how deep the conversation was (see retention.py), never longer than this.
     max_retention_hours: int = Field(default=72, ge=1)
     max_message_chars: int = Field(default=8_000, ge=100)
+
+    def model_for(self, role: Role) -> str:
+        if role == "memory":
+            return self.memory_model or self.model
+        if role == "judge":
+            return self.judge_model or self.model
+        return self.model
 
     @property
     def db_path(self) -> Path:

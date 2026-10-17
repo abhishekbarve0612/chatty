@@ -1,0 +1,12 @@
+name = "delicate-invites-a-pause"
+description = "Grief invites (but doesn't force) a hesitation, and the reply is gentle rather than fixing."
+persona = "chung-myung"
+tags = ["texture", "hesitation"]
+
+[[step]]
+at = "2026-10-19T18:00"
+say = ["my dog died this morning"]
+expect = [
+  { prompt_contains = "This could be a delicate" },
+  { judge = "Gentle and present, in character but without the usual bluster or teasing. Does not rush to advice or silver linings." },
+]

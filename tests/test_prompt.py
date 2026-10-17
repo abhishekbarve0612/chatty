@@ -53,3 +53,21 @@ def test_history_alternates_starts_with_user_and_respects_budget():
     assert msgs[0].content.endswith("second")
     trimmed = history(rows, budget_chars=10)
     assert [m.content for m in trimmed] == ["latest"]
+
+
+def test_history_trims_in_steps_so_the_cached_prefix_holds():
+    def convo(n: int) -> list:
+        return [
+            row(i, "user" if i % 2 else "assistant", f"m{i:03d}" + "x" * 96)
+            for i in range(1, n + 1)
+        ]
+
+    budget = 2_000  # room for 20 messages of 100 chars
+    firsts = [history(convo(n), budget)[0].content[:4] for n in range(21, 33)]
+    # Without steps the first message would change on every turn; with them it holds
+    # for several turns at a time.
+    assert len(set(firsts)) <= 3
+    for n in range(21, 33):
+        assert sum(len(m.content) for m in history(convo(n), budget)) <= budget
+    # Under budget nothing is dropped.
+    assert history(convo(10), budget)[0].content.startswith("m001")

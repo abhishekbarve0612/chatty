@@ -5,16 +5,30 @@ from collections.abc import AsyncIterator
 
 from chatty.personas import PERSONAS
 from chatty.pricing import UsagePart
-from chatty.providers.base import ProviderEvent, SpeakerRequest
+from chatty.providers.base import (
+    ProviderEvent,
+    SpeakerRequest,
+    WorkerRequest,
+    WorkerResult,
+)
 
 
 class FakeProvider:
     name = "fake"
+    model = "fake"
 
-    def __init__(self, replies: list[str] | None = None, *, chunk_delay: float = 0.02) -> None:
+    def __init__(
+        self,
+        replies: list[str] | None = None,
+        *,
+        chunk_delay: float = 0.02,
+        json_replies: list[str] | None = None,
+    ) -> None:
         self._replies = list(replies or [])
+        self._json_replies = list(json_replies or [])
         self._chunk_delay = chunk_delay
         self.requests: list[SpeakerRequest] = []
+        self.worker_requests: list[WorkerRequest] = []
         # Tests can hold generation open by clearing this event.
         self.release = asyncio.Event()
         self.release.set()
@@ -23,7 +37,8 @@ class FakeProvider:
         self.requests.append(request)
         reply = self._replies.pop(0) if self._replies else self._improvise(request)
         # Rough token counts so the cost display has something to show; demo turns are free.
-        prompt = len(request.stable_system) + len(request.volatile_system)
+        prompt = len(request.stable_system) + len(request.slow_system)
+        prompt += len(request.volatile_system)
         prompt += sum(len(m.content) for m in request.messages)
         start = UsagePart("fake", input_tokens=prompt // 4)
         yield ProviderEvent("usage", usage=(start,))
@@ -34,6 +49,18 @@ class FakeProvider:
             yield ProviderEvent("text", reply[i : i + 6])
         done = UsagePart("fake", input_tokens=start.input_tokens, output_tokens=len(reply) // 4)
         yield ProviderEvent("done", usage=(done,))
+
+    async def complete_json(self, request: WorkerRequest) -> WorkerResult:
+        """Queued JSON replies in order, then an empty object (which may not validate)."""
+        self.worker_requests.append(request)
+        await self.release.wait()
+        text = self._json_replies.pop(0) if self._json_replies else "{}"
+        usage = UsagePart(
+            "fake",
+            input_tokens=(len(request.system) + len(request.prompt)) // 4,
+            output_tokens=len(text) // 4,
+        )
+        return WorkerResult(text=text, usage=(usage,))
 
     async def aclose(self) -> None:
         return None

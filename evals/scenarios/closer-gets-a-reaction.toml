@@ -1,0 +1,12 @@
+name = "closer-gets-a-reaction"
+description = "A sign-off gets a reaction or a few words, not a paragraph or a question."
+persona = "maomao"
+tags = ["texture"]
+
+[[step]]
+at = "2026-10-19T23:10"
+say = ["finally finished my assignment", "ok gn"]
+expect = [
+  { prompt_contains = "That reads like a closer." },
+  { judge = "Replies to a goodnight with an emoji reaction and/or a few words. No new topic and no question." },
+]

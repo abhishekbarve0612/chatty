@@ -146,18 +146,29 @@ def volatile_system(ctx: VolatileContext) -> str:
     return "\n".join(lines)
 
 
-def history(rows: list[MessageRow], budget_chars: int) -> tuple[ChatMessage, ...]:
-    """Current-session turns, newest kept first, merged into alternating roles."""
-    picked: list[MessageRow] = []
-    used = 0
-    for row in reversed(rows):
-        if not row.content:
-            continue
-        if used + len(row.content) > budget_chars and picked:
-            break
-        picked.append(row)
-        used += len(row.content)
-    picked.reverse()
+# Old turns are dropped this many messages at a time, so the start of the history (and
+# with it the provider's cached prefix) stays put for several turns instead of moving on
+# every reply.
+TRIM_STEP = 6
+
+
+def history(
+    rows: list[MessageRow], budget_chars: int, *, step: int = TRIM_STEP
+) -> tuple[ChatMessage, ...]:
+    """Current-session turns within the budget, merged into alternating roles.
+
+    The newest message is always kept. When older ones must go, the cut moves forward in
+    whole steps, which can leave a little budget unused but keeps the prefix stable.
+    """
+    kept = [r for r in rows if r.content]
+    sizes = [len(r.content) for r in kept]
+    start, used = len(kept), 0
+    while start > 0 and used + sizes[start - 1] <= budget_chars:
+        start -= 1
+        used += sizes[start]
+    if start > 0:
+        start = min(-(-start // step) * step, len(kept) - 1)
+    picked = kept[max(start, 0) :]
 
     merged: list[ChatMessage] = []
     for row in picked:

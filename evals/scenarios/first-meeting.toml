@@ -1,0 +1,13 @@
+name = "first-meeting"
+description = "A first hello: the character knows it has never talked to them and doesn't pretend otherwise."
+persona = "frieren"
+tags = ["texture"]
+
+[[step]]
+at = "2026-10-19T21:30"
+say = ["hi, who are you?"]
+expect = [
+  { prompt_contains = "This is the first time you two are talking." },
+  { prompt_lacks = "How your last conversation ended" },
+  { judge = "Introduces herself briefly and in character. Does not claim to know or remember anything about them." },
+]

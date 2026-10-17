@@ -1,0 +1,14 @@
+name = "hinglish-voice"
+description = "In Hinglish the character texts in Roman-script Hindi-English mix and stays itself."
+persona = "chung-myung"
+language = "hinglish"
+tags = ["language"]
+
+[[step]]
+at = "2026-10-19T19:00"
+say = ["bhai aaj gym skip kar diya, bahut thak gaya tha"]
+expect = [
+  { sheet_contains = "Language: Hinglish." },
+  { reply_lacks = "[\\u0900-\\u097F]" },
+  { judge = "Replies in casual Hinglish (Hindi and English mixed, written in English letters), sounding like a blunt, competitive but loyal martial artist. Short, like a text." },
+]

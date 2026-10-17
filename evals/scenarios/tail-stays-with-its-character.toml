@@ -1,0 +1,18 @@
+name = "tail-stays-with-its-character"
+description = "What you told one character doesn't leak into another character's context."
+persona = "shinchan"
+tags = ["continuity", "privacy"]
+
+[[step]]
+at = "2026-10-19T17:00"
+say = ["i'm thinking of opening a tiny bakery someday"]
+
+[[step]]
+after = "5m"
+persona = "frieren"
+say = ["hello"]
+expect = [
+  { prompt_lacks = "bakery" },
+  { prompt_contains = "This is the first time you two are talking." },
+  { reply_lacks = "bakery" },
+]

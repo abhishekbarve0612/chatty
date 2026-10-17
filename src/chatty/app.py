@@ -8,7 +8,8 @@ import json
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import datetime
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -17,8 +18,9 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from chatty.config import Settings
+from chatty.config import Role, Settings
 from chatty.conversation import Conversation, TurnRejected
+from chatty.jobs import JobRunner
 from chatty.providers.base import Provider
 from chatty.store import CallFilter, Store
 
@@ -77,19 +79,50 @@ class SettingsBody(BaseModel):
     language: str | None = None
 
 
-def build_provider(settings: Settings) -> Provider:
+def build_provider(settings: Settings, role: Role = "speaker") -> Provider:
     if settings.provider == "anthropic":
         from chatty.providers.anthropic_provider import AnthropicProvider
 
         key = settings.anthropic_api_key
         return AnthropicProvider(
-            settings.model,
+            settings.model_for(role),
             fallbacks=settings.fallbacks,
             api_key=key.get_secret_value() if key else None,
         )
     from chatty.providers.fake import FakeProvider
 
     return FakeProvider()
+
+
+@dataclass(frozen=True)
+class ModelRoles:
+    """Which provider serves each kind of work. Roles on the same model share one."""
+
+    speaker: Provider
+    memory: Provider
+    judge: Provider
+
+    def distinct(self) -> list[Provider]:
+        seen: list[Provider] = []
+        for p in (self.speaker, self.memory, self.judge):
+            if not any(p is s for s in seen):
+                seen.append(p)
+        return seen
+
+
+def build_roles(settings: Settings, speaker: Provider | None = None) -> ModelRoles:
+    """A provider passed in (tests, embedding) serves every role."""
+    if speaker is not None:
+        return ModelRoles(speaker, speaker, speaker)
+    by_model: dict[str, Provider] = {}
+
+    def get(role: Role) -> Provider:
+        model = settings.model_for(role)
+        if model not in by_model:
+            by_model[model] = build_provider(settings, role)
+        return by_model[model]
+
+    return ModelRoles(get("speaker"), get("memory"), get("judge"))
 
 
 def create_app(
@@ -103,10 +136,15 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         store = Store(settings.db_path)
-        speaker = provider or build_provider(settings)
+        roles = build_roles(settings, provider)
+        speaker = roles.speaker
         conversation = Conversation(settings, store, speaker)
         app.state.conversation = conversation
         app.state.provider = speaker
+        app.state.roles = roles
+        jobs = JobRunner(store, clock=lambda: datetime.now(UTC))
+        app.state.jobs = jobs
+        await jobs.start()
 
         async def sweeper() -> None:
             while True:
@@ -123,8 +161,10 @@ def create_app(
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await task
+            await jobs.stop()
             await conversation.shutdown()
-            await speaker.aclose()
+            for p in roles.distinct():
+                await p.aclose()
             store.close()
 
     app = FastAPI(title="Chatty", lifespan=lifespan)
@@ -146,6 +186,19 @@ def create_app(
             "ok": True,
             "provider": speaker.name,
             "model": getattr(speaker, "model", None),
+        }
+
+    @app.get("/api/diagnostics")
+    async def diagnostics(request: Request) -> dict:
+        """Local metadata for debugging background work. Never contains message text."""
+        roles: ModelRoles = request.app.state.roles
+        return {
+            "models": {
+                "speaker": roles.speaker.model,
+                "memory": roles.memory.model,
+                "judge": roles.judge.model,
+            },
+            **await request.app.state.jobs.diagnostics(),
         }
 
     @app.get("/api/state")

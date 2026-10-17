@@ -44,7 +44,7 @@ ANTHROPIC_API_KEY=sk-ant-...
 
 `.env` is read from the directory you start the server in, so start it from the project root. Exported environment variables work too and take precedence over `.env`.
 
-`CHATTY_MODEL` picks the speaker model. The default is `claude-opus-5-5` at low effort. `claude-haiku-5-5` is much cheaper and faster, and is worth comparing for chat. Server-side refusal fallback is on for models that support it (`CHATTY_FALLBACKS=false` turns it off).
+`CHATTY_MODEL` picks the speaker model; `CHATTY_MEMORY_MODEL` and `CHATTY_JUDGE_MODEL` optionally put background memory work and eval grading on other models. The default is `claude-opus-5-5` at low effort. `claude-haiku-5-5` is much cheaper and faster, and is worth comparing for chat. Server-side refusal fallback is on for models that support it (`CHATTY_FALLBACKS=false` turns it off).
 
 For frontend development with hot reload, run the backend as above and `npm --prefix web run dev` (it proxies `/api` to port 8000).
 
@@ -77,15 +77,31 @@ npm --prefix web test -- --run
 npm --prefix web run typecheck
 ```
 
+### Evals
+
+`evals/scenarios/*.toml` are scripted conversations on a simulated clock ("three days later" takes no time), run through the real conversation code. Each step can check the assembled prompt, the reply, or ask a judge model to grade the reply against a rubric.
+
+```bash
+uv run python -m chatty.evals          # offline and free: prompt and reply checks only
+uv run python -m chatty.evals --live   # the configured models; judge checks run; spends tokens
+uv run python -m chatty.evals -k returns -v
+```
+
+A check marked `pending` describes behaviour that isn't built yet: it's reported, doesn't fail the run, and is flagged when it starts passing. `GET /api/diagnostics` shows the configured models and background job counts (metadata only).
+
 ## Layout
 
 | Path | What it is |
 | --- | --- |
 | `src/chatty/conversation.py` | Turn handling: one active reply, interruption, streaming events, session gaps |
+| `src/chatty/migrations.py` | Versioned schema steps (`PRAGMA user_version`) |
+| `src/chatty/jobs.py` | Persistent background jobs: retries, restart recovery, batch polling |
+| `src/chatty/structured.py` | JSON model calls, validated, with one repair attempt |
+| `src/chatty/evals/` | Scenario runner and `python -m chatty.evals` |
 | `src/chatty/prompt.py` | Stable (cached) character sheet plus volatile per-turn context |
 | `src/chatty/markup.py` | Streaming parser for `<pause>`, `<split>`, and `<react>` |
 | `src/chatty/rhythm.py` | Cheap per-turn hints: delicate moments, question streaks, closers, pause budget |
 | `src/chatty/retention.py` | Depth-based transcript retention |
 | `src/chatty/personas.py` | The four character sheets, pause motives and recall styles |
-| `src/chatty/providers/` | Claude speaker (Anthropic SDK) and the offline fake |
+| `src/chatty/providers/` | Provider-neutral interface (streamed replies and JSON worker calls), Claude adapter, offline fake |
 | `web/src/` | React client: SSE parsing, reply pacing, chat UI |

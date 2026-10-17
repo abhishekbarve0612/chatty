@@ -48,6 +48,9 @@ KINDS: dict[str, KindInfo] = {
     "life_beat": KindInfo(
         "Character life updates", True, "Small happenings in a character's life between chats."
     ),
+    "eval_judge": KindInfo(
+        "Eval grading", True, "Grading test conversations (python -m chatty.evals --live)."
+    ),
 }
 
 
