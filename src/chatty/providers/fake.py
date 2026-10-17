@@ -234,8 +234,14 @@ def _consolidate(prompt: str) -> dict:
             ahead = (_WEEKDAYS.index(weekday) - day.weekday()) % 7 or 7
             due = day + timedelta(days=ahead)
             threads.append({"op": "add", "summary": text[:100], "due_on": due.isoformat()})
+    # Fading memories blur by keeping only their first few words.
+    fade = []
+    for match in re.finditer(r"^- fade (\d+) \(step \d of 3\): (.+?)(?: — .*)?$", prompt, re.M):
+        words = match[2].split()
+        fade.append({"id": int(match[1]), "gist": " ".join(words[: max(3, len(words) // 2)])})
     return {
         "notes": notes[:5],
         "threads": threads[:3],
         "summary": f"They talked about: {notes[0]['gist']}" if notes else "",
+        "fade": fade[:5],
     }

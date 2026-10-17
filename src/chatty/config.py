@@ -27,6 +27,8 @@ class Settings(BaseSettings):
     careful_model: str | None = None
     # Which care-notice resources to show (see care.py). Others get an international list.
     region: str = "IN"
+    # A light drifting mood per character (mood.py). Off makes every turn start neutral.
+    mood: bool = True
     # Read from the environment or .env. When unset, the SDK falls back to its own
     # resolution (for example an `ant auth login` profile).
     anthropic_api_key: SecretStr | None = Field(

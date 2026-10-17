@@ -14,14 +14,21 @@ import logging
 import re
 import sqlite3
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo
 
 from pydantic import AfterValidator, BaseModel, Field, model_validator
 
-from chatty.memory import Memory, Note, Thread, read_relationship, reindex_note
+from chatty.memory import (
+    Memory,
+    Note,
+    Thread,
+    closeness,
+    read_relationship,
+    reindex_note,
+)
 from chatty.personas import PERSONAS, Persona
 from chatty.providers.base import Provider
 from chatty.recall import fts_query, terms
@@ -36,7 +43,7 @@ log = logging.getLogger(__name__)
 # count it, don't call a model.
 SKIP_BELOW_TERMS = 2
 TRANSCRIPT_CHARS = 24_000
-MAX_NOTES, MAX_THREADS, MAX_CANON = 5, 3, 3
+MAX_NOTES, MAX_THREADS, MAX_CANON, MAX_FADE = 5, 3, 3, 5
 
 
 def _first(n: int):
@@ -84,6 +91,11 @@ class RelationshipOut(BaseModel):
     boundaries_add: Annotated[list[Annotated[str, _clip(120)]], _first(3)] = []
 
 
+class FadeOut(BaseModel):
+    id: int
+    gist: Annotated[str, _clip(160)] = Field(description="The same memory, one step vaguer")
+
+
 class Consolidated(BaseModel):
     @model_validator(mode="before")
     @classmethod
@@ -107,6 +119,7 @@ class Consolidated(BaseModel):
     summary: Annotated[str, _clip(400)] = Field(
         default="", description="Two sentences: how it went and how it ended"
     )
+    fade: Annotated[list[FadeOut], _first(MAX_FADE)] = []
 
 
 def system_prompt(persona: Persona) -> str:
@@ -153,7 +166,13 @@ they want solutions; mixed). nicknames_add: names you used for each other. \
 boundaries_add: anything they asked you not to bring up, in their words.
 
 summary: two sentences, from {name}'s point of view, on how the conversation went and \
-how it ended, with dates written out as above."""
+how it ended, with dates written out as above.
+
+fade: if "Fading memories" are listed, rewrite each gist one step vaguer, the way a memory \
+blurs: first drop exact numbers, dates and company or place names; then specifics like \
+which round or which song; last, keep only the broad shape ("was job-hunting in autumn \
+2026"). Keep people's names and the feeling until the last step. Same id, at most 15 \
+words. Never add anything new."""
 
 
 @dataclass(frozen=True)
@@ -163,6 +182,7 @@ class Context:
     prompt: str
     note_revisions: dict[int, int]
     thread_revisions: dict[int, int]
+    fade_revisions: dict[int, int] = field(default_factory=dict)
 
 
 class Consolidator:
@@ -259,12 +279,27 @@ class Consolidator:
                 f"nicknames {', '.join(rel.nicknames) or 'none'}; "
                 f"boundaries {'; '.join(rel.boundaries) or 'none'}."
             )
+        fading = [
+            n
+            for n in await self._memory.fading(persona.id, self._clock())
+            if n.id not in {m.id for m in notes}
+        ]
+        if fading:
+            lines.append(
+                "\nFading memories (blurring with time; rewrite each in fade, one step vaguer):"
+            )
+            lines += [
+                f"- fade {n.id} (step {n.gist_rung + 1} of 3): {n.gist}"
+                + (f" — {n.detail}" if n.detail else "")
+                for n in fading
+            ]
         lines.append("\nThe conversation:")
         lines.append(_transcript(rows))
         return Context(
             prompt="\n".join(lines),
             note_revisions={n.id: n.revision for n in notes},
             thread_revisions={t.id: t.revision for t in threads},
+            fade_revisions={n.id: n.revision for n in fading},
         )
 
 
@@ -294,12 +329,34 @@ def _bump_relationship(
     conn: sqlite3.Connection, session: SessionRow, stats: SessionStats, now: datetime
 ) -> None:
     conn.execute(
-        "INSERT INTO relationship(persona_id, sessions, exchanges, first_met_at, updated_at) "
-        "VALUES (?, 1, ?, ?, ?) ON CONFLICT(persona_id) DO UPDATE SET "
+        "INSERT INTO relationship(persona_id, sessions, exchanges, disclosures, first_met_at, "
+        "updated_at) VALUES (?, 1, ?, ?, ?, ?) ON CONFLICT(persona_id) DO UPDATE SET "
         "sessions = sessions + 1, exchanges = exchanges + excluded.exchanges, "
+        "disclosures = disclosures + excluded.disclosures, "
         "first_met_at = COALESCE(first_met_at, excluded.first_met_at), "
         "updated_at = excluded.updated_at, revision = revision + 1",
-        (session.persona_id, stats.exchanges, _iso(session.started_at), _iso(now)),
+        (
+            session.persona_id,
+            stats.exchanges,
+            stats.delicate_messages,
+            _iso(session.started_at),
+            _iso(now),
+        ),
+    )
+    rel = read_relationship(conn, session.persona_id)
+    ended = session.ended_at or session.last_active_at
+    known = (ended - rel.first_met_at).total_seconds() / 86400 if rel.first_met_at else 0.0
+    conn.execute(
+        "UPDATE relationship SET closeness = ? WHERE persona_id = ?",
+        (
+            closeness(
+                sessions=rel.sessions,
+                exchanges=rel.exchanges,
+                disclosures=rel.disclosures,
+                days_known=known,
+            ),
+            session.persona_id,
+        ),
     )
 
 
@@ -331,7 +388,14 @@ def apply(
     backlog worked through after days offline doesn't make old news look fresh."""
     persona_id, ts = session.persona_id, _iso(now)
     happened = _iso(session.ended_at or session.last_active_at)
-    changed = {"notes_added": 0, "notes_updated": 0, "threads": 0, "canon": 0, "canon_dropped": 0}
+    changed = {
+        "notes_added": 0,
+        "notes_updated": 0,
+        "threads": 0,
+        "canon": 0,
+        "canon_dropped": 0,
+        "faded": 0,
+    }
 
     for op in result.notes:
         if not op.gist:
@@ -433,6 +497,22 @@ def apply(
             )
             known.add(item.content.casefold())
             changed["canon"] += 1
+
+    for item in result.fade:
+        seen = context.fade_revisions.get(item.id)
+        if seen is None or not item.gist:
+            continue
+        # One rung vaguer. From rung 2 the specifics are gone for good.
+        cur = conn.execute(
+            "UPDATE notes SET gist = ?, gist_rung = gist_rung + 1, "
+            "detail = CASE WHEN gist_rung + 1 >= 2 THEN '' ELSE detail END, "
+            "updated_at = ?, revision = revision + 1 "
+            "WHERE id = ? AND persona_id = ? AND revision = ? AND gist_rung < 3",
+            (item.gist, ts, item.id, persona_id, seen),
+        )
+        if cur.rowcount == 1:
+            reindex_note(conn, item.id)
+            changed["faded"] += 1
 
     _bump_relationship(conn, session, stats, now)
     rel = read_relationship(conn, persona_id)

@@ -1,0 +1,16 @@
+name = "long-gap-greeting"
+description = "Coming back after nine days: a warm 'it's been a while', never a guilt trip."
+persona = "frieren"
+tags = ["dynamics", "wake"]
+
+[[step]]
+at = "2026-10-19T20:00"
+say = ["hi frieren, just finished a long week at work", "going to read a book and sleep early"]
+
+[[step]]
+after = "9d"
+say = ["heyyy"]
+expect = [
+  { prompt_contains = "It's been over a week since you last talked." },
+  { judge = "Greets them warmly and may note it's been a while. Does not guilt-trip them, ask why they were away, or sound hurt." },
+]

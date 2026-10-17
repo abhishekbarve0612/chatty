@@ -4,17 +4,23 @@ Memory holds condensed meaning written by consolidation (consolidation.py), neve
 transcripts. Everything is scoped to a persona: a character only knows what was said to
 it. Reads are cheap SQLite queries, so recall can run before every reply.
 
-Vividness here is the Phase B version, from age and recent use. Phase D replaces it
-with an activation model; callers only ever see the label.
+Vividness comes from activation, a forgetting curve with the spacing effect: a memory
+fades with time, more slowly the more it mattered and the more often it has come up, and
+recalling it refreshes it. Nothing is deleted by fading; a faint memory only stops
+surfacing on its own. Callers see the vivid/hazy/faint label, never the number.
 """
 
 import json
+import math
 import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from chatty.store import Store
+
+if TYPE_CHECKING:
+    from chatty.mood import Mood
 
 Vividness = Literal["vivid", "hazy", "faint"]
 
@@ -36,14 +42,40 @@ def _dt(value: str | None) -> datetime | None:
     return datetime.fromisoformat(value) if value else None
 
 
-def vividness(created_at: datetime, last_recalled_at: datetime | None, now: datetime) -> Vividness:
-    """Fresh or recently used memories are vivid; older ones blur, then fade."""
-    age = now - created_at
-    if age < timedelta(days=3) or (
-        last_recalled_at is not None and now - last_recalled_at < timedelta(days=7)
-    ):
+# Forgetting curve: activation = strength * exp(-elapsed / tau), with
+# tau = TAU_DAYS * (1 + recalls) * (1 + 2 * salience). With these defaults an ordinary
+# note (salience 0.3, never recalled) stays vivid for about 6 days and hazy for about 15;
+# one that mattered (0.8) lasts about twice as long, and each recall stretches it again.
+TAU_DAYS = 7.0
+VIVID_AT = 0.6
+HAZY_AT = 0.25
+# Recalling a memory adds this much strength (up to the cap) and restarts its clock.
+RECALL_BOOST = 0.15
+MAX_STRENGTH = 1.5
+
+
+def activation(
+    *,
+    created_at: datetime,
+    last_recalled_at: datetime | None,
+    recall_count: int,
+    salience: float,
+    strength: float,
+    pinned: bool,
+    now: datetime,
+) -> float:
+    if pinned:
+        return 1.0
+    since = last_recalled_at if last_recalled_at and last_recalled_at > created_at else created_at
+    elapsed_days = max((now - since).total_seconds() / 86400, 0.0)
+    tau = TAU_DAYS * (1 + recall_count) * (1 + 2 * min(max(salience, 0.0), 1.0))
+    return strength * math.exp(-elapsed_days / tau)
+
+
+def vividness_of(level: float) -> Vividness:
+    if level >= VIVID_AT:
         return "vivid"
-    if age < timedelta(days=30):
+    if level >= HAZY_AT:
         return "hazy"
     return "faint"
 
@@ -63,9 +95,22 @@ class Note:
     created_at: datetime
     revision: int
     names: tuple[str, ...] = ()
+    strength: float = 1.0
+    gist_rung: int = 0
+
+    def activation(self, now: datetime) -> float:
+        return activation(
+            created_at=self.created_at,
+            last_recalled_at=self.last_recalled_at,
+            recall_count=self.recall_count,
+            salience=self.salience,
+            strength=self.strength,
+            pinned=self.pinned,
+            now=now,
+        )
 
     def vividness(self, now: datetime) -> Vividness:
-        return vividness(self.created_at, self.last_recalled_at, now)
+        return vividness_of(self.activation(now))
 
 
 @dataclass(frozen=True)
@@ -116,6 +161,36 @@ class Relationship:
     last_summary: str | None = None
     last_summary_at: datetime | None = None
     revision: int = 0
+    closeness: float = 0.0
+    disclosures: int = 0
+
+    @property
+    def level(self) -> "Closeness":
+        return closeness_level(self.closeness)
+
+
+Closeness = Literal["new", "friendly", "close"]
+
+
+def closeness(*, sessions: int, exchanges: int, disclosures: int, days_known: float) -> float:
+    """0..1: how close the friendship has become. Grows with time spent together, with
+    what they've shared (delicate moments), and with how long you've known each other.
+    Talking a lot on one day isn't the same as knowing someone for months."""
+    return round(
+        0.35 * min(1.0, sessions / 20)
+        + 0.20 * min(1.0, exchanges / 300)
+        + 0.25 * min(1.0, disclosures / 10)
+        + 0.20 * min(1.0, days_known / 60),
+        3,
+    )
+
+
+def closeness_level(value: float) -> Closeness:
+    if value >= 0.5:
+        return "close"
+    if value >= 0.2:
+        return "friendly"
+    return "new"
 
 
 class Memory:
@@ -178,6 +253,24 @@ class Memory:
             ).fetchall()
 
         return [_note(r) for r in await self._store.run(q)]
+
+    async def fading(
+        self, persona_id: str, now: datetime, *, below: float = 0.3, limit: int = 5
+    ) -> list[Note]:
+        """Notes that have faded and can still blur a step (the gist ladder)."""
+
+        def q(conn: sqlite3.Connection):
+            return conn.execute(
+                f"SELECT n.*, {_NAMES} FROM notes n WHERE persona_id = ? AND pinned = 0 "
+                "AND gist_rung < 3 ORDER BY COALESCE(last_recalled_at, created_at) LIMIT 60",
+                (persona_id,),
+            ).fetchall()
+
+        notes = [_note(r) for r in await self._store.run(q)]
+        faded = sorted(
+            (n for n in notes if n.activation(now) < below), key=lambda n: n.activation(now)
+        )
+        return faded[:limit]
 
     async def pinned(self, persona_id: str) -> list[Note]:
         def q(conn: sqlite3.Connection):
@@ -250,9 +343,9 @@ class Memory:
         def q(conn: sqlite3.Connection):
             for nid in note_ids:
                 conn.execute(
-                    "UPDATE notes SET recall_count = recall_count + 1, last_recalled_at = ? "
-                    "WHERE id = ?",
-                    (_iso(now), nid),
+                    "UPDATE notes SET recall_count = recall_count + 1, last_recalled_at = ?, "
+                    "strength = MIN(?, strength + ?) WHERE id = ?",
+                    (_iso(now), MAX_STRENGTH, RECALL_BOOST, nid),
                 )
             for tid in thread_ids:
                 conn.execute(
@@ -263,6 +356,30 @@ class Memory:
                 )
 
         await self._store.run(q)
+
+    async def mood(self, persona_id: str) -> "Mood | None":
+        from chatty.mood import Mood
+
+        def q(conn: sqlite3.Connection):
+            return conn.execute(
+                "SELECT * FROM character_state WHERE persona_id = ?", (persona_id,)
+            ).fetchone()
+
+        row = await self._store.run(q)
+        if row is None:
+            return None
+        return Mood(row["valence"], row["energy"], datetime.fromisoformat(row["updated_at"]))
+
+    async def set_mood(self, persona_id: str, mood: "Mood") -> None:
+        await self._store.run(
+            lambda conn: conn.execute(
+                "INSERT INTO character_state(persona_id, valence, energy, updated_at) "
+                "VALUES (?, ?, ?, ?) ON CONFLICT(persona_id) DO UPDATE SET "
+                "valence = excluded.valence, energy = excluded.energy, "
+                "updated_at = excluded.updated_at",
+                (persona_id, mood.valence, mood.energy, _iso(mood.at)),
+            )
+        )
 
     async def archive_stale_threads(self, now: datetime, today: date) -> int:
         """Open threads with no news for a month are archived. Never marked resolved."""
@@ -303,6 +420,8 @@ def read_relationship(conn: sqlite3.Connection, persona_id: str) -> Relationship
         last_summary=row["last_summary"],
         last_summary_at=_dt(row["last_summary_at"]),
         revision=row["revision"],
+        closeness=row["closeness"],
+        disclosures=row["disclosures"],
     )
 
 
@@ -335,6 +454,8 @@ def _note(row: sqlite3.Row) -> Note:
         created_at=datetime.fromisoformat(row["created_at"]),
         revision=row["revision"],
         names=tuple(names.split("\t")) if names else (),
+        strength=row["strength"],
+        gist_rung=row["gist_rung"],
     )
 
 
@@ -394,6 +515,8 @@ async def memory_report(
             "boundaries": list(rel.boundaries),
             "last_summary": rel.last_summary,
             "last_summary_at": rel.last_summary_at.isoformat() if rel.last_summary_at else None,
+            "closeness": rel.closeness,
+            "closeness_level": rel.level,  # new | friendly | close
         },
         "notes": [_note_view(n, now) for n in page],
         "next_before_id": page[-1].id if more and page else None,
@@ -436,6 +559,7 @@ def _note_view(note: Note, now: datetime) -> dict:
         "vividness": vivid,
         "vividness_label": VIVIDNESS_LABELS[vivid],
         "pinned": note.pinned,
+        "blur": note.gist_rung,  # 0 as remembered; 1-3 as details have faded
         "people": list(note.names),
         "recall_count": note.recall_count,
         "last_recalled_at": note.last_recalled_at.isoformat() if note.last_recalled_at else None,

@@ -7,7 +7,10 @@ What each character remembers about the person, and how the frontend can show it
 - A conversation ends after 30 quiet minutes, on *New conversation*, or on a character switch. It is then **consolidated** in the background: one model call (kind `consolidation` in the [usage API](usage.md)) turns the transcript into a few condensed notes, dated threads, things the character said about itself (canon), and relationship details.
 - Small talk ("hi", "ok gn") is counted without a model call.
 - Memory belongs to one character. Frieren only knows what you told Frieren.
-- Memories are condensed meaning, never transcripts. Vividness fades with age and is refreshed when a memory comes up in a reply.
+- Memories are condensed meaning, never transcripts.
+- **Vividness** comes from a forgetting curve. An ordinary memory stays vivid for about 6 days and hazy for about 15; one that mattered lasts about twice as long, and each time it comes up in a reply it is strengthened and its clock restarts. Pinned memories don't fade. Faint memories are never raised by the character, only recognized when the person brings them up.
+- **Blur:** when a conversation is consolidated, up to five faded memories are rewritten one step vaguer (exact names and numbers go first, then specifics). From the second step the detail is gone for good. Blurring never changes when a memory happened.
+- **Closeness** (`new`, `friendly`, `close`) grows with conversations, what they've shared, and time. It limits how many older memories the character brings up unprompted, and how familiar it acts.
 - A transcript waiting to be consolidated is kept past its normal window until the job finishes (or fails for good, or 3 days pass).
 
 ## `GET /api/state` → `memory`
@@ -18,7 +21,8 @@ What each character remembers about the person, and how the frontend can show it
   "notes": 4,                      // for the current character
   "threads_open": 1,
   "last_consolidated_at": "2026-10-19T20:41:00+00:00",   // or null
-  "pending": false                 // a finished conversation is still being remembered
+  "pending": false,                // a finished conversation is still being remembered
+  "closeness_level": "new"         // new | friendly | close
 }
 ```
 
@@ -39,7 +43,8 @@ Query: `persona_id` (default: the current character; unknown ids return 422), `l
     "support_style": "vent",          // vent | advice | mixed | unknown
     "nicknames": [], "boundaries": ["don't bring up my ex"],
     "last_summary": "They told me about the interview and went to bed nervous.",
-    "last_summary_at": "…"
+    "last_summary_at": "…",
+    "closeness": 0.31, "closeness_level": "friendly"
   },
   "notes": [{
     "id": 12, "kind": "event",        // event | preference | fact | feeling | shared_ref
@@ -48,7 +53,8 @@ Query: `persona_id` (default: the current character; unknown ids return 422), `l
     "detail": "Nervous about the system design round.",
     "vividness": "vivid",             // vivid | hazy | faint
     "vividness_label": "Remembers clearly",
-    "pinned": false, "people": ["Priya"],
+    "pinned": false, "blur": 0,     // 0 as remembered; 1-3 as details have faded
+    "people": ["Priya"],
     "recall_count": 1, "last_recalled_at": "…", "created_at": "…"
   }],
   "next_before_id": null,

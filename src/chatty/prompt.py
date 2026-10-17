@@ -113,10 +113,22 @@ class VolatileContext:
     last_summary_at: datetime | None = None
     # The start of a long conversation, folded into a gist ("earlier today").
     fold: str | None = None
+    # A noticeable departure from the character's usual mood, in plain words.
+    mood: str | None = None
 
 
 # Nobody remembers how a chat from weeks ago ended; past this, notes carry the meaning.
 LAST_SUMMARY_FADES = timedelta(days=14)
+
+
+_CLOSENESS = {
+    "new": "You're still getting to know each other: be friendly but don't presume. Tease "
+    "lightly if at all, and don't bring up older things they haven't mentioned.",
+    "friendly": "You're friends now: easy teasing is fine, and so is the odd callback to "
+    "something they told you.",
+    "close": "You're close: inside jokes, nicknames and teasing come naturally, and you can "
+    "bring up older shared things.",
+}
 
 
 def slow_system(
@@ -127,6 +139,7 @@ def slow_system(
     nicknames: tuple[str, ...],
     boundaries: tuple[str, ...],
     canon: list[str],
+    closeness: str = "new",
 ) -> str:
     """The friendship so far. Changes only when a conversation is remembered, so it can
     be cached between turns: no relative times, nothing that moves every turn."""
@@ -134,6 +147,7 @@ def slow_system(
     if sessions:
         since = f" since {first_met:%B %Y}" if first_met else ""
         lines.append(f"You two have talked {sessions} time{'s' if sessions != 1 else ''}{since}.")
+        lines.append(_CLOSENESS[closeness])
     style = {
         "vent": "When something's wrong they mostly want to be heard, not fixed.",
         "advice": "When something's wrong they usually want practical help.",
@@ -173,6 +187,10 @@ def volatile_system(ctx: VolatileContext) -> str:
         lines.append("This is the first time you two are talking.")
     else:
         lines.append(f"You last talked {_ago(ctx.since_last_chat)}.")
+    if ctx.mood:
+        lines.append(
+            f"Your mood right now: {ctx.mood}. Let it colour your tone; don't announce it."
+        )
 
     clear = [i for i in ctx.board if i.vividness != "faint"]
     faint = [i for i in ctx.board if i.vividness == "faint"]

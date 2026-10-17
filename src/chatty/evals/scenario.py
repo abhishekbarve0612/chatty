@@ -68,6 +68,7 @@ class Check(BaseModel):
     memory_lacks: str | None = None
     thread_due: date | None = None  # an open thread is due that day
     notes_at_most: int | None = None
+    blurred_at_least: int | None = None  # notes that have faded at least one step
     # Only meaningful with a real model (offline consolidation is a crude stand-in).
     live_only: bool = False
     # Behaviour that isn't built yet, with the reason. A pending check that fails is
@@ -95,7 +96,9 @@ class Check(BaseModel):
 
 
 _FLAGS = {"pending", "live_only"}
-MEMORY_CHECKS = frozenset({"memory_has", "memory_lacks", "thread_due", "notes_at_most"})
+MEMORY_CHECKS = frozenset(
+    {"memory_has", "memory_lacks", "thread_due", "notes_at_most", "blurred_at_least"}
+)
 
 
 class Step(BaseModel):

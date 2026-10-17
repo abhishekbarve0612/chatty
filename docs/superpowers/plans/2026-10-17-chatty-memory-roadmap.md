@@ -1,7 +1,7 @@
 # Chatty roadmap: memory first
 
 Date: 2026-10-17
-Status: accepted 2026-10-17. Phases A, B and C built 2026-10-17 (see their "As built" notes). This replaces the build order in [review §10](../specs/2026-10-16-chatty-review-and-proposals.md) and the "Next" section of the [Phase 0 plan](2026-10-16-chatty-phase0.md). The design spec and the review stay as reference material: borrow from them where they help, but don't treat them as requirements.
+Status: accepted 2026-10-17. Phases A–D built 2026-10-17 (see their "As built" notes). This replaces the build order in [review §10](../specs/2026-10-16-chatty-review-and-proposals.md) and the "Next" section of the [Phase 0 plan](2026-10-16-chatty-phase0.md). The design spec and the review stay as reference material: borrow from them where they help, but don't treat them as requirements.
 
 ## Where we are
 
@@ -370,6 +370,18 @@ activation = strength × exp(−Δt / τ)
 - a recalled memory stays vivid longer than an unrecalled one
 
 **Exit:** the scenarios pass, and a live week shows fuzzy wording on older items.
+
+**As built (2026-10-17):**
+- **Migration 5:** `notes.strength`, `relationship.closeness` and `disclosures`, and a `character_state` table for mood.
+- **Activation** as specified (τ₀ = 7 days, thresholds 0.6 and 0.25). A recall adds 0.15 strength (capped at 1.5) and restarts the clock. Recall ranks by `(relevance + 0.3·salience) × (0.3 + 0.7·activation)`.
+- **Gist ladder:** each consolidation offers up to 5 notes below activation 0.3 (not pinned, rung < 3) as "Fading memories" and applies `fade` results with revision checks. Detail is cleared from rung 2; `created_at` never changes. Notes also offered for update aren't offered for fading.
+- **Closeness:** `0.35·sessions/20 + 0.20·exchanges/300 + 0.25·disclosures/10 + 0.20·days/60`, each capped at 1. Levels: new < 0.2 ≤ friendly < 0.5 ≤ close. Unprompted note callbacks are capped at new 1 (vivid only), friendly 1, close 2. Things they mention and due threads are never held back. The slow prompt gets one line per level.
+- **Wake:** a hint after 7 or more days ("over a week", "over a month"), with an explicit no-guilt-trip rule. Due threads already open a conversation.
+- **Mood:** `mood.py`, two numbers per character drifting back to a per-character baseline with a 3-hour half-life. Delicate messages sober it; good news lifts it. Only a noticeable departure reaches the prompt. `CHATTY_MOOD=false` turns it off.
+- **API:** `closeness_level` in `/api/state.memory`; `closeness`/`closeness_level` and note `blur` in `/api/memory`.
+- **Also:** hospital, ICU, surgery and accident now count as delicate moments (found by the mood test).
+- **Evals:** a `blurred_at_least` check and 3 scenarios (20 total).
+- **Known limit:** a cue like "interview thing" won't find a memory saved as "system design round". Keyword search can't make that jump; Phase E's associative recall is meant to.
 
 ---
 

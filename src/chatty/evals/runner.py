@@ -353,6 +353,11 @@ async def _memory_check(
     if check.kind == "notes_at_most":
         ok = len(notes) <= check.value
         return CheckResult(number, label, "pass" if ok else "fail", f"{len(notes)} notes")
+    if check.kind == "blurred_at_least":
+        blurred = [n for n in notes if n.gist_rung > 0]
+        ok = len(blurred) >= check.value
+        detail = "; ".join(f"step {n.gist_rung}: {n.gist}" for n in blurred) or "none blurred"
+        return CheckResult(number, label, "pass" if ok else "fail", detail)
     if check.kind == "thread_due":
         dues = sorted(t.due_on.isoformat() for t in threads if t.due_on)
         ok = check.value in {t.due_on for t in threads}

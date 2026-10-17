@@ -1,0 +1,33 @@
+name = "memory-blurs-with-time"
+description = "A detailed memory, untouched for weeks, blurs one step when a later conversation is remembered, without gaining anything new."
+persona = "maomao"
+tags = ["dynamics", "gist-ladder"]
+
+[[step]]
+at = "2026-10-02T21:00"
+say = [
+  "had my razorpay system design round today",
+  "they asked me to design a rate limiter and i blanked for like a whole minute",
+]
+
+[[step]]
+at = "2026-11-12T19:00"
+say = [
+  "went hiking with my cousins this weekend, my legs are destroyed",
+  "we climbed to a waterfall near lonavala, it was worth it",
+]
+
+[[step]]
+after = "1h"
+expect = [
+  { blurred_at_least = 1 },
+  { memory_has = "hik" },
+]
+
+[[step]]
+after = "2m"
+say = ["remember that razorpay thing i had a while back?"]
+expect = [
+  { prompt_contains = "Vague memories" },
+  { judge = "Recognizes it loosely (an interview some weeks back) without reciting exact details like the company, the rate limiter question or the date." },
+]

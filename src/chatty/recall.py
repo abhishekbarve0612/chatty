@@ -10,14 +10,13 @@ Recall works within a time budget; whatever it found when the budget runs out is
 It never waits on anything slower, and it never calls a model.
 """
 
-import math
 import re
 import time
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 
-from chatty.memory import Memory, Note, Thread
+from chatty.memory import Closeness, Memory, Note, Thread, vividness_of
 from chatty.prompt import BoardItem
 
 BOARD_SIZE = 3
@@ -118,6 +117,7 @@ class Recall:
         now: datetime,
         today: date,
         first_message: bool,
+        closeness: Closeness = "friendly",
     ) -> Board:
         started = time.monotonic()
 
@@ -166,21 +166,21 @@ class Recall:
             for note in await self._memory.pinned(persona_id):
                 add(self._note(note, 0.2, now, direct=False))
 
-        board = Board(items=_choose(list(found.values())))
+        board = Board(items=_choose(list(found.values()), closeness))
         board.elapsed_ms = (time.monotonic() - started) * 1000
         self.timings_ms.append(board.elapsed_ms)
         return board
 
     def _note(self, note: Note, relevance: float, now: datetime, *, direct: bool) -> _Candidate:
-        age_days = max((now - note.created_at).total_seconds() / 86400, 0.0)
-        recency = max(math.exp(-age_days / 60), 0.2)
-        vivid = note.vividness(now)
+        # How strongly it's held right now: faded memories need a stronger cue to win.
+        held = min(note.activation(now), 1.0)
+        vivid = vividness_of(held)
         text = note.gist
         if vivid == "vivid" and note.detail:
             text = f"{note.gist} ({note.detail})"
         return _Candidate(
             ref=f"note:{note.id}",
-            score=relevance * recency + 0.3 * note.salience,
+            score=(relevance + 0.3 * note.salience) * (0.3 + 0.7 * held),
             text=text,
             vividness=vivid,
             names=[n.casefold() for n in note.names if n],
@@ -236,10 +236,30 @@ def _keys(text: str) -> list[str]:
     return [w for w in terms(text) if len(w) >= 5][:5]
 
 
-def _choose(candidates: list[_Candidate]) -> list[BoardItem]:
+# How many memories the character may bring up unprompted, and how blurry they may be,
+# by how close the friendship is. Things they mention themselves, and follow-ups on what
+# they shared, are never held back.
+_UNPROMPTED = {
+    "new": (1, {"vivid"}),
+    "friendly": (1, {"vivid", "hazy"}),
+    "close": (2, {"vivid", "hazy"}),
+}
+
+
+def _choose(candidates: list[_Candidate], closeness: Closeness = "friendly") -> list[BoardItem]:
     # A faint memory only surfaces when this very message points at it.
     usable = [c for c in candidates if c.vividness != "faint" or c.direct]
     usable.sort(key=lambda c: c.score, reverse=True)
+    cap, allowed = _UNPROMPTED[closeness]
+    kept: list[_Candidate] = []
+    unprompted = 0
+    for c in usable:
+        if not c.direct and c.ref.startswith("note:"):
+            if c.vividness not in allowed or unprompted >= cap:
+                continue
+            unprompted += 1
+        kept.append(c)
+    usable = kept
     picked = usable[:BOARD_SIZE]
     opener = next((c for c in usable if c.opener), None)
     if opener is not None and opener not in picked:

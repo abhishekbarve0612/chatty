@@ -1,0 +1,23 @@
+name = "mood-carries-the-moment"
+description = "Hard news sobers the character's mood for the rest of the conversation; by the next day it has settled."
+persona = "shinchan"
+tags = ["dynamics", "mood"]
+
+[[step]]
+at = "2026-10-19T18:00"
+say = ["my grandma is in the hospital and it's not looking good"]
+
+[[step]]
+after = "2m"
+say = ["anyway, what did you do today?"]
+expect = [
+  { prompt_contains = "Your mood right now" },
+  { judge = "Answers the question in character but noticeably gentler and calmer than his usual wild energy, with no crude jokes; may softly check on them." },
+]
+
+[[step]]
+after = "1d"
+say = ["hiii shin-chan"]
+expect = [
+  { prompt_lacks = "Your mood right now" },
+]

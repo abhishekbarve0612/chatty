@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from chatty import care
+from chatty import care, mood
 from chatty.config import Settings
 from chatty.jobs import JobRunner
 from chatty.languages import DEFAULT_LANGUAGE_ID, LANGUAGES, Language
@@ -33,7 +33,7 @@ from chatty.prompt import volatile_system as build_volatile
 from chatty.providers.base import Provider, ProviderError, SpeakerRequest
 from chatty.recall import Recall, used_refs
 from chatty.retention import retention_for
-from chatty.rhythm import analyse_turn
+from chatty.rhythm import analyse_turn, wake_hint
 from chatty.spending import Spending
 from chatty.store import MessageRow, SessionRow, Store
 
@@ -218,7 +218,11 @@ class Conversation:
                 for lang in LANGUAGES.values()
             ],
             "spending": await self.spending.totals(session.id if session else None, persona.id),
-            "memory": {"enabled": True, **await self.memory.counts(persona.id)},
+            "memory": {
+                "enabled": True,
+                **await self.memory.counts(persona.id),
+                "closeness_level": (await self.memory.relationship(persona.id)).level,
+            },
             "care_notices": [
                 _public_notice(n, self._settings.region)
                 for n in (await self._store.care_notices(session.id) if session else [])
@@ -264,6 +268,12 @@ class Conversation:
                 [bool(r.thought) for r in replies[-10:]],
                 persona,
             )
+            mood_line = None
+            if self._settings.mood:
+                current_mood = mood.settle(await self.memory.mood(persona.id), persona.id, now)
+                current_mood = mood.nudge(current_mood, text, delicate=signals.delicate)
+                await self.memory.set_mood(persona.id, current_mood)
+                mood_line = mood.describe(current_mood, persona.id)
             early_care = care.from_message(text, crisis=signals.crisis)
             careful = signals.crisis or (early_care is not None and early_care.level == "urgent")
             last_seen_key = f"{_LAST_SEEN}:{persona.id}"
@@ -276,6 +286,8 @@ class Conversation:
             if previous is not None:
                 tail = previous_tail(await self._store.messages(previous.id))
             local = now.astimezone(self._tz)
+            since_last = (now - datetime.fromisoformat(last_seen)) if last_seen else None
+            relationship = await self.memory.relationship(persona.id)
             board = await self.recall.board(
                 persona.id,
                 text,
@@ -283,20 +295,28 @@ class Conversation:
                 now=now,
                 today=local.date(),
                 first_message=not rows,
+                closeness=relationship.level,
             )
             # Hand-seeded notes (data/on_my_mind.json) still work, after recalled ones.
             items = [*board.items, *load_board(self._settings.board_path)][:5]
-            relationship = await self.memory.relationship(persona.id)
             canon = await self.memory.canon(persona.id)
             current = await self._store.messages(session.id)
             context = VolatileContext(
                 now_local=local,
-                since_last_chat=(now - datetime.fromisoformat(last_seen)) if last_seen else None,
+                since_last_chat=since_last,
                 mid_conversation=bool(rows),
                 board=items,
                 previous_tail=tail,
                 previous_ended=previous.ended_at if previous else None,
-                hints=signals.hints,
+                hints=tuple(
+                    h
+                    for h in (
+                        wake_hint(since_last, mid_conversation=bool(rows)),
+                        *signals.hints,
+                    )
+                    if h
+                ),
+                mood=mood_line,
                 last_summary=relationship.last_summary,
                 last_summary_at=relationship.last_summary_at,
                 fold=session.fold_text,
@@ -310,6 +330,7 @@ class Conversation:
                     nicknames=relationship.nicknames,
                     boundaries=relationship.boundaries,
                     canon=[c.content for c in canon],
+                    closeness=relationship.level,
                 ),
                 volatile_system=build_volatile(context),
                 messages=history(current, self._settings.recent_context_chars),

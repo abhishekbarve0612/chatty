@@ -5,6 +5,7 @@ They produce soft hints for the speaker; the model still decides what to say.
 
 import re
 from dataclasses import dataclass, field
+from datetime import timedelta
 
 from chatty.personas import Persona
 
@@ -14,6 +15,7 @@ _WORD = re.compile(r"[\w']+")
 # tender, or puzzling. These only *invite* a pause; they never force one.
 _DELICATE = re.compile(
     r"\b(died|passed away|funeral|grief|breakup|broke up|divorce|cancer|diagnos\w*|"
+    r"hospital\w*|icu|surgery|accident|"
     r"fired|laid off|depress\w*|anxious|anxiety|panic|lonely|alone|crying|cried|"
     r"heartbroken|miss (him|her|them)|proud of|i love you|love you|propos\w*|pregnant|"
     r"confess\w*|embarrass\w*|awkward|weird question|dilemma|should i|ashamed|guilty|"
@@ -159,3 +161,19 @@ def analyse_turn(
         hints.append("You've paused a lot lately. Answer without a <pause> this time.")
 
     return TurnSignals(delicate=delicate, crisis=crisis, hints=tuple(hints))
+
+
+def wake_hint(since_last_chat: timedelta | None, *, mid_conversation: bool) -> str | None:
+    """Coming back after a long time away. Warm, never a guilt trip."""
+    if mid_conversation or since_last_chat is None:
+        return None
+    if since_last_chat >= timedelta(days=30):
+        gap = "over a month"
+    elif since_last_chat >= timedelta(days=7):
+        gap = "over a week"
+    else:
+        return None
+    return (
+        f"It's been {gap} since you last talked. A natural 'it's been a while!' fits if it "
+        "comes easily. Never guilt-trip them about being away or ask why they didn't come back."
+    )

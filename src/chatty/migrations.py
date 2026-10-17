@@ -228,7 +228,25 @@ def _care(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX care_by_session ON care_notices(session_id, created_at)")
 
 
-MIGRATIONS: tuple[Step, ...] = (_base, _jobs, _memory, _care)
+def _dynamics(conn: sqlite3.Connection) -> None:
+    for statement in (
+        # How firmly a note is held; recalling it strengthens it (see memory.activation).
+        "ALTER TABLE notes ADD COLUMN strength REAL NOT NULL DEFAULT 1.0",
+        # How close the friendship has become, 0..1, and the self-disclosure behind it.
+        "ALTER TABLE relationship ADD COLUMN closeness REAL NOT NULL DEFAULT 0",
+        "ALTER TABLE relationship ADD COLUMN disclosures INTEGER NOT NULL DEFAULT 0",
+        # A light, drifting mood per character. Numbers only.
+        """CREATE TABLE character_state (
+            persona_id TEXT PRIMARY KEY,
+            valence REAL NOT NULL,
+            energy REAL NOT NULL,
+            updated_at TEXT NOT NULL
+        )""",
+    ):
+        conn.execute(statement)
+
+
+MIGRATIONS: tuple[Step, ...] = (_base, _jobs, _memory, _care, _dynamics)
 
 
 def migrate(conn: sqlite3.Connection, steps: tuple[Step, ...] = MIGRATIONS) -> int:

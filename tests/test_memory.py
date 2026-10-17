@@ -90,6 +90,7 @@ def consolidated(**parts) -> str:
             "canon": parts.get("canon", []),
             "relationship": parts.get("relationship", {}),
             "summary": parts.get("summary", ""),
+            "fade": parts.get("fade", []),
         }
     )
 
@@ -226,9 +227,10 @@ async def test_memory_survives_days_offline(world):
     notes = await w.conv.memory.notes(P)
     assert len(notes) == 1
     assert await w.store.get_session(session.id) is None
-    # Dated by the conversation, so a week-old memory is already blurring.
+    # Dated by the conversation, so it has already aged a week: salience 0.7 gives a
+    # 16.8-day time constant, so exp(-7 / 16.8) is about 0.66 rather than a fresh 1.0.
     assert notes[0].created_at < T0 + timedelta(minutes=5)
-    assert notes[0].vividness(w.clock.now) == "hazy"
+    assert 0.6 < notes[0].activation(w.clock.now) < 0.7
 
 
 async def test_a_stuck_consolidation_cannot_hold_a_transcript_forever(world):
@@ -389,6 +391,7 @@ def test_memory_endpoint(settings):
             "threads_open": 0,
             "last_consolidated_at": None,
             "pending": False,
+            "closeness_level": "new",
         }
         assert client.get("/api/diagnostics").json()["recall"]["samples"] == 0
 
